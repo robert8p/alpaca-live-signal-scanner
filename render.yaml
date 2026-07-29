@@ -1,0 +1,74 @@
+services:
+  - type: web
+    name: alpaca-live-signal-scanner-web
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_USERNAME
+        value: admin
+      - key: APP_PASSWORD
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: APP_ENVIRONMENT
+        value: production
+
+  - type: worker
+    name: alpaca-live-signal-scanner-worker
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    dockerCommand: python -m app.worker
+    maxShutdownDelaySeconds: 120
+    envVars:
+      - key: ALPACA_API_KEY
+        sync: false
+      - key: ALPACA_SECRET_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SCANNER_FEED
+        value: sip
+      - key: ALPACA_PLAN
+        value: algo_trader_plus
+      - key: ALPACA_MARKET_DATA_RPM
+        value: "9000"
+      - key: ALPACA_TRADING_API_RPM
+        value: "180"
+      - key: ALPACA_MAX_RATE_LIMIT_RETRIES
+        value: "120"
+      - key: SIGNAL_TIMEZONE
+        value: Europe/London
+      - key: PREOPEN_EXACT_CANDIDATE_LIMIT
+        value: "600"
+      - key: WORKER_POLL_SECONDS
+        value: "5"
+      - key: CHECKPOINT_SECONDS
+        value: "60"
+      - key: AUTO_RETRY_LIMIT
+        value: "5"
+      - key: DETAIL_CONCURRENCY
+        value: "12"
+      - key: PERFORMANCE_REVIEW_ENABLED
+        value: "true"
+      - key: PERFORMANCE_REVIEW_DELAY_MINUTES
+        value: "10"
+      - key: PERFORMANCE_REVIEW_RETRY_LIMIT
+        value: "10"
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: ALERT_WEBHOOK_URL
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false

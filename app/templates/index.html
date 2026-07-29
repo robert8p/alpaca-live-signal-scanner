@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alpaca Live Signal Scanner</title>
+  <link rel="stylesheet" href="/static/app.css?v={{ version }}">
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <div>
+        <div class="eyebrow">LIVE RESEARCH ALERTS</div>
+        <h1>Alpaca Signal Scanner</h1>
+        <p class="lede">Scans Alpaca-tradeable US stocks for the two historically validated signals, records every alert, and measures what happened afterwards. Alerts only—no order-placement capability.</p>
+      </div>
+      <div class="hero-actions">
+        <span class="pill">v{{ version }}</span>
+        <button id="refreshButton" class="button secondary">Refresh</button>
+      </div>
+    </header>
+
+    <section id="criticalBanner" class="banner hidden"></section>
+
+    <section class="signal-grid">
+      <article class="signal-card">
+        <div class="signal-time">14:00 London</div>
+        <h2>Pre-open ranking signal</h2>
+        <p>Heavy pre-market trade volume, tighter median NBBO spread and higher one-second realised volatility.</p>
+        <div class="formula">Frozen score ≥ {{ "%.6f"|format(preopen_threshold) }}</div>
+        <p class="caveat">Whole-universe minute-bar screen, followed by exact raw-trade and NBBO analysis for the highest-priority candidates.</p>
+      </article>
+      <article class="signal-card">
+        <div class="signal-time">17:00 London</div>
+        <h2>Midday return signal</h2>
+        <p>Return from the previous regular-session close has reached the frozen continuation threshold.</p>
+        <div class="formula">Return ≥ {{ "%.6f"|format(midday_threshold) }}%</div>
+        <p class="caveat">Evaluated across the full observed universe using exact watched trades where available and the last completed minute bar otherwise.</p>
+      </article>
+    </section>
+
+    <section class="metrics" id="metrics"></section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">ALPACA PROTECTION</div>
+          <h2>API-budget and stream health</h2>
+        </div>
+        <span class="pill" id="ratePlan">Awaiting worker</span>
+      </div>
+      <div class="rate-grid" id="rateMetrics"></div>
+      <p class="muted small">REST requests share one rolling-window limiter. HTTP 429 responses pause the whole client, honour Alpaca's reset/retry headers, and resume the same paginated request. The market stream reconnects and resubscribes automatically.</p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">TODAY</div>
+          <h2>Signal matches</h2>
+        </div>
+        <div class="tabs">
+          <button class="tab active alert-tab" data-filter="all">All</button>
+          <button class="tab alert-tab" data-filter="preopen">Pre-open</button>
+          <button class="tab alert-tab" data-filter="midday">17:00</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Rank</th><th>Symbol</th><th>Signal</th><th>Value</th><th>Price</th><th>Quality</th></tr>
+          </thead>
+          <tbody id="alertsBody"></tbody>
+        </table>
+      </div>
+      <div id="alertsEmpty" class="empty hidden">No signal matches have been recorded yet.</div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">POST-REVIEW</div>
+          <h2>Historical signal performance</h2>
+        </div>
+        <div class="action-row">
+          <div class="tabs">
+            <button class="tab active history-tab" data-history-filter="all">All</button>
+            <button class="tab history-tab" data-history-filter="preopen">Pre-open</button>
+            <button class="tab history-tab" data-history-filter="midday">17:00</button>
+          </div>
+          <a class="button secondary link-button" href="/api/history.csv">Export CSV</a>
+        </div>
+      </div>
+      <section class="history-summary" id="historySummary"></section>
+      <div class="table-wrap">
+        <table class="history-table">
+          <thead>
+            <tr>
+              <th>Date</th><th>Symbol</th><th>Signal</th><th>Status</th><th>5m</th><th>30m</th><th>60m</th><th>Close</th><th>Max gain</th><th>Max drawdown</th><th>Hit +50%</th>
+            </tr>
+          </thead>
+          <tbody id="historyBody"></tbody>
+        </table>
+      </div>
+      <div id="historyEmpty" class="empty hidden">No alerts have reached post-market review yet.</div>
+      <p class="muted small">These are observational returns from the recorded alert price to later one-minute bars. They are not fill-adjusted trading returns.</p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">RESUMABLE PIPELINE</div>
+          <h2>Scan jobs</h2>
+        </div>
+        <button id="cancelAllButton" class="button danger">Cancel all queued/running work</button>
+      </div>
+      <div id="jobs" class="jobs"></div>
+    </section>
+
+    <section class="panel compact">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">DIAGNOSTIC</div>
+          <h2>Manual research scan</h2>
+        </div>
+      </div>
+      <p class="muted">Creates a snapshot using the current moment. This is for deployment validation only and does not replace the frozen scheduled cutoffs.</p>
+      <div class="action-row">
+        <button class="button secondary manual-scan" data-type="preopen">Test pre-open scan</button>
+        <button class="button secondary manual-scan" data-type="midday">Test 17:00 scan</button>
+      </div>
+    </section>
+  </main>
+  <script src="/static/app.js?v={{ version }}"></script>
+</body>
+</html>
