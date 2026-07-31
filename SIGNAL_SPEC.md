@@ -74,3 +74,7 @@ This package contains no order endpoint, no account-position logic and no automa
 The historical review does not alter either signal. It starts at the stored alert cutoff and measures subsequent one-minute bars through the regular-session close. The recorded alert price is the return basis where available; otherwise the first post-alert bar open is used and flagged as a proxy.
 
 Reported 5/15/30/60-minute, close, maximum-gain and maximum-drawdown figures are observational diagnostics. They do not model executable asks, bids, position size, slippage, halts or failed fills.
+
+## V1.2.0 data delivery
+
+The formulas and thresholds above are unchanged. V1.2.0 reconstructs input data from Alpaca SIP REST endpoints at the frozen cutoff rather than relying on a live WebSocket state. Every request is cutoff-bounded and resumable.

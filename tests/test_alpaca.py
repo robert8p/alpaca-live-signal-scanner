@@ -63,3 +63,49 @@ async def test_http_429_waits_and_resumes_same_request():
     assert result == {"ok": True}
     assert calls == 2
     assert client.rate_limit_responses == 1
+
+from datetime import datetime, timezone
+
+
+@pytest.mark.asyncio
+async def test_multisymbol_bars_remove_invalid_symbol_and_resume():
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        symbols = request.url.params.get("symbols")
+        if "BAD$" in symbols:
+            return httpx.Response(400, json={"message": "invalid symbol: BAD$"})
+        return httpx.Response(
+            200,
+            json={
+                "bars": {
+                    "AAPL": [
+                        {"t": "2026-07-31T13:00:00Z", "o": 1, "h": 1, "l": 1, "c": 1, "v": 10}
+                    ]
+                },
+                "next_page_token": None,
+            },
+        )
+
+    cfg = replace(
+        base_settings,
+        alpaca_api_key="key",
+        alpaca_secret_key="secret",
+        alpaca_market_data_rpm=1000,
+    )
+    client = AlpacaClient(cfg)
+    await client.client.aclose()
+    client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        rows = await client.get_bars(
+            ["AAPL", "BAD$"],
+            start=datetime(2026, 7, 31, 12, tzinfo=timezone.utc),
+            end=datetime(2026, 7, 31, 14, tzinfo=timezone.utc),
+            timeframe="1Min",
+            feed="sip",
+        )
+    finally:
+        await client.close()
+    assert list(rows) == ["AAPL"]
+    assert len(calls) == 2

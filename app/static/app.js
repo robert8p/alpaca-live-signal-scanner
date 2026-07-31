@@ -42,9 +42,9 @@ function renderMetrics() {
   const mid = todayAlerts.filter(a => a.scan_type === "midday").length;
   document.getElementById("metrics").innerHTML = [
     metric("Worker", r.worker_status || "unknown", ageText(r.heartbeat_at)),
-    metric("Data feed", (r.feed || payload.configuration.feed || "—").toUpperCase(), r.subscription_verified ? "subscription verified" : "awaiting verification"),
+    metric("Data feed", (r.feed || payload.configuration.feed || "—").toUpperCase(), "REST-only · no WebSocket"),
     metric("Universe", fmt.format(r.universe_count || 0), "Alpaca-tradeable symbols"),
-    metric("Observed today", fmt.format(r.symbols_observed || 0), `${fmt.format(r.bars_seen || 0)} minute bars`),
+    metric("REST coverage", fmt.format(r.symbols_observed || 0), `${fmt.format(r.rest_batches_completed || 0)} batches complete`),
     metric("Pre-open matches", fmt.format(pre), today || "today"),
     metric("17:00 matches", fmt.format(mid), today || "today"),
     metric("Outcome reviews", fmt.format(r.outcome_reviews_completed || 0), `${fmt.format(r.outcome_reviews_pending || 0)} pending`),
@@ -74,8 +74,9 @@ function renderRateMetrics() {
     smallMetric("Server remaining", market.server_remaining ?? "—", market.server_reset ? `reset ${market.server_reset}` : "header not reported"),
     smallMetric("429 responses", fmt.format(d.http_429_responses || 0), `${fmt.format(market.throttle_events || 0)} total throttle waits`),
     smallMetric("Throttle wait", `${Number(market.throttle_wait_seconds || 0).toFixed(1)}s`, market.last_throttled_at ? ageText(market.last_throttled_at) : "none"),
-    smallMetric("Stream reconnects", fmt.format(d.stream_reconnects || 0), "automatic resubscription"),
-    smallMetric("Detail concurrency", fmt.format(d.effective_detail_concurrency || payload.configuration.effective_detail_concurrency || 0), "automatically budget-capped"),
+    smallMetric("WebSocket", "Not used", "SIP REST-only mode"),
+    smallMetric("Detail concurrency", fmt.format(d.effective_detail_concurrency || payload.configuration.effective_detail_concurrency || 0), "exact trades and quotes"),
+    smallMetric("Batch concurrency", fmt.format(payload.configuration.effective_batch_concurrency || 0), `${fmt.format(payload.configuration.rest_symbol_batch_size || 0)} symbols per batch`),
     smallMetric("Trading API budget", `${fmt.format(trading.requests_in_window || 0)} / ${fmt.format(trading.configured_rpm || payload.configuration.trading_api_rpm || 0)}`, "assets and calendar calls"),
   ].join("");
 }
@@ -240,7 +241,7 @@ document.querySelectorAll(".history-tab").forEach(button => button.addEventListe
   button.classList.add("active"); historyFilter = button.dataset.historyFilter; renderHistory();
 }));
 document.querySelectorAll(".manual-scan").forEach(button => button.addEventListener("click", async () => {
-  if (!confirm("Queue a diagnostic scan using the current moment rather than the frozen scheduled cutoff?")) return;
+  if (!confirm("Reconstruct today\'s frozen cutoff from SIP REST data?")) return;
   button.disabled = true;
   const form = new FormData(); form.append("scan_type", button.dataset.type);
   try { await post("/api/manual-scan", form); await load(); }

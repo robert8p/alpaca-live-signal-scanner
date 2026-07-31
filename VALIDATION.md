@@ -1,25 +1,13 @@
-# Validation — v1.1.0
+# Validation
 
-Completed package checks:
+- Python compilation: passed
+- JavaScript syntax validation: passed
+- Automated tests: 30 passed
+- Health endpoint verifies alert-only, SIP REST-only mode
+- No WebSocket dependency in worker or requirements
+- No Alpaca order endpoint in application source
+- Database claim function requires `cutoff_at <= now()`
+- Durable `live_scan_batches` schema present
+- Frozen pre-open and 17:00 thresholds unchanged
 
-- Python compilation of every application module;
-- 27 automated tests;
-- frozen signal formula tests;
-- rolling-window limiter diagnostic test;
-- post-signal performance calculation test;
-- standalone schema check;
-- historical outcome table/RPC presence;
-- alert-only health check;
-- no Alpaca order endpoint in source;
-- web and worker Blueprint presence;
-- JavaScript syntax validation;
-- ZIP integrity validation.
-
-Not validated in this offline build environment:
-
-- the user's live Alpaca subscription and actual account limits;
-- live SIP WebSocket throughput;
-- Telegram/SMTP credentials;
-- real Supabase/Render deployment.
-
-The first live deployment should therefore be treated as an operational validation, not a trading launch.
+The package has not been run against the user's live Alpaca/Supabase deployment. Operational validation occurs after the migration and redeployment.

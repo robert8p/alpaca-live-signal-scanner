@@ -1,190 +1,177 @@
-# Simple deployment instructions — v1.1.0
+# V1.2.0 simple upgrade instructions
 
-Use a separate GitHub repository, Supabase project and Render Blueprint from the historical mining/backtesting application.
+These steps upgrade the already-deployed v1.1.0 scanner. Existing alerts and historical performance records are retained.
 
-## Before you begin
+## 1. Suspend the worker
 
-You need:
+In Render:
 
-- Alpaca account and API key pair;
-- Alpaca Algo Trader Plus for full SIP production scanning;
-- Supabase account;
-- GitHub account;
-- Render account;
-- the extracted `alpaca_live_signal_scanner_v1.1.0` folder.
+1. Open `alpaca-live-signal-scanner-worker`.
+2. Select **Suspend service**.
+3. Wait until it shows **Suspended**.
 
-## A. New deployment
+Leave the web service running.
 
-### 1. Create Supabase
+## 2. Run the Supabase migration
 
-1. Sign in to Supabase.
-2. Select **New project**.
-3. Name it `alpaca-live-signal-scanner`.
-4. Save the database password.
-5. Wait for the project to finish provisioning.
-6. Open **SQL Editor → New query**.
-7. Open `supabase/schema.sql` from this package.
-8. Copy the whole file into the SQL Editor.
-9. Press **Run**.
-10. Confirm that it completes successfully.
+1. Open the Supabase project used by the live scanner.
+2. Open **SQL Editor → New query**.
+3. Open `supabase/migration_v1_2_0.sql` from this package.
+4. Copy all its contents into Supabase.
+5. Press **Run**.
 
-Copy and retain:
+The migration:
 
-- **Project URL**;
-- **Secret/service-role key**.
+- creates resumable REST batch checkpoints;
+- prevents future jobs being claimed before their cutoff;
+- cancels legacy queued/running WebSocket work;
+- automatically requeues recent failed jobs whose error said no scanner state was available;
+- preserves completed jobs, alerts and outcome history.
 
-Never put the secret key into GitHub or browser JavaScript.
+For a completely new deployment, run `supabase/schema.sql` instead.
 
-### 2. Prepare Alpaca
+## 3. Replace the GitHub repository files
 
-1. Sign in to Alpaca.
-2. Subscribe to **Algo Trader Plus** for production SIP coverage.
-3. Open your Paper Trading account.
-4. Generate an API key pair.
-5. Copy the API key and secret immediately.
-
-The app is alert-only; it does not submit orders.
-
-### 3. Create GitHub repository
-
-1. Create a new **private** GitHub repository named `alpaca-live-signal-scanner`.
-2. Do not initialise it with another README.
+1. Download and extract the v1.2.0 ZIP.
+2. Open the existing scanner GitHub repository.
 3. Select **Add file → Upload files**.
-4. Upload everything **inside** the extracted package folder.
-5. Commit the files.
-6. Confirm `render.yaml` is visible at the repository root.
+4. Upload everything inside the extracted folder.
+5. Allow GitHub to replace the old files.
+6. Commit the changes.
 
-### 4. Deploy the Render Blueprint
+`render.yaml` must remain at the repository root.
 
-1. Sign in to Render.
-2. Connect GitHub.
-3. Select **New → Blueprint**.
-4. Choose the new repository.
-5. Render reads the root-level `render.yaml` and proposes:
-   - `alpaca-live-signal-scanner-web`;
-   - `alpaca-live-signal-scanner-worker`.
-6. Enter the requested values.
+## 4. Confirm the worker environment
 
-For the **web service**:
-
-- `APP_PASSWORD` — create a strong password;
-- `SUPABASE_URL`;
-- `SUPABASE_SERVICE_ROLE_KEY`;
-- `PUBLIC_BASE_URL` — you can add the Render web URL after the first deployment.
-
-For the **worker**:
-
-- `ALPACA_API_KEY`;
-- `ALPACA_SECRET_KEY`;
-- `SUPABASE_URL`;
-- `SUPABASE_SERVICE_ROLE_KEY`;
-- optional Telegram/webhook values.
-
-Keep these production values unchanged:
+Keep the existing Alpaca and Supabase credentials. Confirm these values in the Render worker:
 
 ```text
 SCANNER_FEED=sip
+SCANNER_DATA_MODE=sip_rest_only
 ALPACA_PLAN=algo_trader_plus
 ALPACA_MARKET_DATA_RPM=9000
 ALPACA_TRADING_API_RPM=180
+REST_SYMBOL_BATCH_SIZE=150
+REST_BATCH_CONCURRENCY=8
+DETAIL_CONCURRENCY=12
+PREOPEN_EXACT_CANDIDATE_LIMIT=250
+MISSED_SCAN_LOOKBACK_DAYS=3
+REST_CUTOFF_SETTLE_SECONDS=15
+AUTO_RETRY_LIMIT=5
+PERFORMANCE_REVIEW_ENABLED=true
 ```
 
-7. Select **Deploy Blueprint**.
-8. Wait for both services to show **Live**.
+No WebSocket URL or IEX symbol list is required.
 
-### 5. Verify the deployment
+## 5. Wait for deployment
+
+GitHub should redeploy both Render services. Wait until the web service is **Live**.
 
 Open:
 
 ```text
-https://YOUR-WEB-SERVICE.onrender.com/health
+https://YOUR-SCANNER.onrender.com/health
 ```
 
-It should show:
+Expected response includes:
+
+```json
+{
+  "status": "ok",
+  "version": "1.2.0",
+  "app": "alpaca-live-signal-scanner",
+  "trading_enabled": false,
+  "data_mode": "sip_rest_only",
+  "websocket_in_use": false,
+  "feed": "sip"
+}
+```
+
+## 6. Resume the worker
+
+1. Return to the Render worker.
+2. Select **Resume service**.
+3. Open **Logs**.
+
+Healthy startup contains:
 
 ```text
-"version": "1.1.0"
-"trading_enabled": false
-"performance_review_enabled": true
+Starting SIP REST-only scanner worker
 ```
 
-Open the dashboard and log in with:
+It should not attempt to connect to `stream.data.alpaca.markets`.
+
+## 7. Verify Supabase runtime
+
+Run:
+
+```sql
+select
+  version,
+  worker_status,
+  data_mode,
+  websocket_in_use,
+  feed,
+  scheduler_checked_at,
+  heartbeat_at,
+  last_error
+from public.live_scanner_runtime
+where id = 1;
+```
+
+Expected:
 
 ```text
-Username: admin
-Password: your APP_PASSWORD
+version = 1.2.0
+data_mode = sip_rest_only
+websocket_in_use = false
+feed = sip
+heartbeat_at = recent
 ```
 
-Check:
+## 8. Verify scheduling
 
-- worker status is running or market closed;
-- feed is SIP;
-- subscription is verified;
-- API-budget panel shows a 9,000 RPM market-data budget;
-- no subscription error appears.
+The database now has a second safety guard: even if a future job is accidentally inserted, the worker cannot claim it before `cutoff_at`.
 
-### 6. Test notifications
+After a cutoff, query:
 
-Optional Telegram setup:
-
-1. Create a Telegram bot through BotFather.
-2. Start a chat with the bot.
-3. Add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` to the worker.
-4. Redeploy/restart the worker.
-
-Manual diagnostic scans use the current moment and are only for operational validation. They are not substitutes for the scheduled 14:00 and 17:00 cutoffs.
-
-### 7. Leave the worker running
-
-The worker must be live before the signal times. It checkpoints state to Supabase every minute and automatically restores missed minute bars after a restart.
-
-After an alert, the performance review becomes eligible shortly after the regular close. Results appear under **Historical signal performance** and can be downloaded through **Export CSV**.
-
-## B. Upgrade an existing v1.0.0 live scanner
-
-1. Suspend the existing Render worker.
-2. Open the same scanner Supabase project.
-3. Run `supabase/migration_v1_1_0.sql` in the SQL Editor.
-4. Confirm it completes successfully.
-5. Replace the existing GitHub repository files with the v1.1.0 contents.
-6. Commit the changes.
-7. Wait for both Render services to redeploy.
-8. Confirm `/health` shows `1.1.0`.
-9. Resume the worker.
-
-The migration preserves existing alerts and queues them for historical performance review where possible.
-
-## C. Basic/IEX test mode only
-
-Basic does not provide equivalent market coverage. To test with no Plus subscription:
-
-```text
-SCANNER_FEED=iex
-ALPACA_PLAN=basic
-ALPACA_MARKET_DATA_RPM=180
-IEX_TEST_SYMBOLS=AAPL,MSFT,NVDA
+```sql
+select
+  trade_date,
+  scan_type,
+  cutoff_at,
+  source,
+  status,
+  stage,
+  processed_count,
+  candidate_count,
+  signal_count,
+  retry_count,
+  last_error
+from public.live_scan_jobs
+order by cutoff_at desc
+limit 10;
 ```
 
-Use no more than 30 symbols. Do not treat IEX-test results as equivalent to the SIP research signal.
+A missed cutoff is reconstructed automatically from SIP REST data. It does not require any WebSocket state.
 
-## D. If Alpaca returns HTTP 429
+## 9. Manual reconstruction
 
-Do not create another job. The app will:
+The dashboard buttons now reconstruct today's **frozen scheduled cutoff**, not the current moment.
 
-1. pause all REST calls;
-2. honour Alpaca's retry/reset header;
-3. retain the current page token and candidate status;
-4. resume automatically;
-5. show the event in the API-budget panel.
+- A future cutoff is rejected.
+- A failed/cancelled job for today's cutoff is requeued.
+- Completed REST batches and candidates are reused.
 
-Repeated 429s usually indicate that the Render environment variable is higher than the actual account allowance. Set the RPM variable to a lower value and redeploy; saved progress remains.
+## 10. Failure behaviour
 
-## E. If the worker restarts
+Do not create a replacement job after a failure. The same job automatically retries up to five times. If it ultimately fails, select **Retry and resume**.
 
-Do not recreate the app or clear Supabase. The worker restores:
+The app retains:
 
-- the daily scanner checkpoint;
-- missing minute bars;
-- unfinished exact candidates;
-- queued or stale scan jobs;
-- unfinished post-signal reviews.
+- the saved universe;
+- every completed coarse symbol batch;
+- every completed exact candidate;
+- existing alerts and outcome records.
+
+Only unfinished work is repeated.

@@ -492,6 +492,93 @@ class SupabaseStore:
             rows.append({**alert, **outcome, "alert_id": outcome["alert_id"]})
         return rows
 
+
+    def save_job_artifact(
+        self,
+        job_id: str,
+        phase: str,
+        batch_key: str,
+        payload: dict[str, Any],
+    ) -> str:
+        safe_phase = str(phase).replace("/", "_")
+        safe_key = str(batch_key).replace("/", "_")
+        path = f"rest-jobs/{job_id}/{safe_phase}/{safe_key}.json.gz"
+        raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        self.upload_bytes(path, gzip.compress(raw, compresslevel=6), content_type="application/gzip")
+        return path
+
+    def load_job_artifact(self, path: str) -> dict[str, Any] | None:
+        data = self.download_bytes(path)
+        if data is None:
+            return None
+        return json.loads(gzip.decompress(data).decode("utf-8"))
+
+    def ensure_scan_batches(
+        self,
+        job_id: str,
+        phase: str,
+        batches: list[tuple[str, list[str]]],
+    ) -> None:
+        if not batches:
+            return
+        existing = self.select_all(
+            "live_scan_batches",
+            select="batch_key",
+            filters={"job_id": f"eq.{job_id}", "phase": f"eq.{phase}"},
+        )
+        existing_keys = {str(row["batch_key"]) for row in existing}
+        rows = [
+            {
+                "job_id": job_id,
+                "phase": phase,
+                "batch_key": batch_key,
+                "symbols": symbols,
+                "status": "pending",
+            }
+            for batch_key, symbols in batches
+            if batch_key not in existing_keys
+        ]
+        if rows:
+            self.insert("live_scan_batches", rows)
+
+    def scan_batches(self, job_id: str, phase: str) -> list[dict[str, Any]]:
+        return self.select_all(
+            "live_scan_batches",
+            filters={"job_id": f"eq.{job_id}", "phase": f"eq.{phase}"},
+            order="batch_key.asc",
+        )
+
+    def update_scan_batch(
+        self,
+        job_id: str,
+        phase: str,
+        batch_key: str,
+        **values: Any,
+    ) -> None:
+        values.setdefault("heartbeat_at", datetime.now(timezone.utc).isoformat())
+        self.update(
+            "live_scan_batches",
+            {
+                "job_id": f"eq.{job_id}",
+                "phase": f"eq.{phase}",
+                "batch_key": f"eq.{batch_key}",
+            },
+            values,
+        )
+
+    def scan_batch_counts(self, job_id: str) -> dict[str, int]:
+        rows = self.select_all(
+            "live_scan_batches",
+            select="status",
+            filters={"job_id": f"eq.{job_id}"},
+        )
+        out = {"pending": 0, "processing": 0, "completed": 0, "failed": 0, "cancelled": 0}
+        for row in rows:
+            status = str(row.get("status") or "")
+            if status in out:
+                out[status] += 1
+        return out
+
     def cancel_all_work(self) -> dict[str, int]:
         scan_count = self.cancel_all()
         outcomes = self.select_all(

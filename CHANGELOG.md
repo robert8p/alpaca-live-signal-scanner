@@ -1,14 +1,12 @@
 # Changelog
 
-## 1.1.0
+## 1.2.0
 
-- Added account-plan-aware Alpaca REST rate limiting.
-- Added global pause and resume for HTTP 429 responses.
-- Added automatic concurrency reduction under smaller request budgets.
-- Added rate-limit and stream health metrics to the dashboard.
-- Added independently resumable post-alert performance reviews.
-- Added 5/15/30/60-minute, close, maximum-gain and maximum-drawdown metrics.
-- Added +50% follow-through measurement and first-hit timestamp.
-- Added historical-performance dashboard filters and CSV export.
-- Added migration that queues existing v1.0.0 alerts for review.
-- Preserved frozen signal definitions and alert-only safety.
+- Replaced continuous SIP WebSocket dependence with SIP REST-only reconstruction.
+- Added durable universe and symbol-batch checkpoints.
+- Added missed-cutoff reconstruction.
+- Added database and worker guards against running future jobs.
+- Added current-day 17:00 priority over unfinished pre-open catch-up.
+- Added invalid-symbol recovery for multi-symbol bar requests.
+- Preserved exact frozen signal formulas and historical post-review.
+- Suppressed stale external notifications for prior-day catch-up jobs.

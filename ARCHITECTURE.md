@@ -1,64 +1,40 @@
-# Architecture
-
-## Services
-
-### Render web service
-
-- authenticated dashboard;
-- status, alerts and scan jobs;
-- API-limit diagnostics;
-- historical performance table and CSV export;
-- no Alpaca credentials and no order endpoint.
-
-### Render background worker
-
-- obtains a database lease so only one worker owns the scanner;
-- loads the active Alpaca-tradeable universe;
-- uses one live market-data WebSocket;
-- checkpoints daily state every minute;
-- runs frozen scheduled signal jobs;
-- sends optional notifications;
-- processes post-close historical outcomes.
-
-### Supabase
-
-- runtime heartbeat and diagnostics;
-- resumable scan jobs and per-candidate progress;
-- immutable live alerts;
-- independently resumable post-alert outcomes;
-- compressed state snapshots in private Storage.
-
-## Live-data flow
+# V1.2.0 architecture
 
 ```text
-Alpaca SIP WebSocket
-  → all-symbol minute bars
-  → daily checkpoint
-  → frozen 14:00 / 17:00 state snapshot
-  → signal job
-  → live alert
-  → notification + dashboard
+London-time scheduler
+        │
+        ├── refuses future cutoffs
+        ├── recreates missed cutoffs (default lookback: 3 days)
+        ▼
+Durable scan job
+        │
+        ├── active/tradable Alpaca universe (saved once)
+        ├── split-action exclusions
+        ├── SIP daily bars for prior close
+        ├── SIP one-minute bars in resumable symbol batches
+        ▼
+Signal-specific stage
+        │
+        ├── 14:00: global coarse ranking → exact trades + NBBO quotes
+        └── 17:00: full-universe return screen → exact trades for movers
+        ▼
+Alerts + post-close outcome review
 ```
 
-## Exact pre-open flow
+## Resumption boundaries
+
+`live_scan_batches` records each universe/coarse batch. Its compressed JSON artifact is stored under:
 
 ```text
-all-symbol minute-bar proxy ranking
-  → bounded shortlist
-  → rate-limited paginated trades + NBBO quotes
-  → frozen score
-  → per-candidate database checkpoint
+rest-jobs/<job-id>/<phase>/<batch-key>.json.gz
 ```
 
-## Post-review flow
+`live_scan_candidates` records each exact candidate. Completed batches and candidates are skipped after any worker crash, redeployment or HTTP failure.
 
-```text
-live alert
-  → pending outcome row
-  → wait until after regular close
-  → rate-limited paginated one-minute bars
-  → 5m/15m/30m/60m/close/max-gain/max-drawdown metrics
-  → dashboard history + CSV
-```
+## Cutoff integrity
 
-A failed outcome affects only that alert. It does not rerun the live scanner or other completed reviews.
+All historical requests have an `end` at the frozen cutoff. Returned bars/trades/quotes are filtered again in code. A 15-second settlement delay allows Alpaca to publish the final pre-cutoff records without changing the cutoff itself.
+
+## 17:00 priority
+
+If a pre-open job is still running when the same day's 17:00 job becomes due, the worker cancels the task safely. The pre-open job is requeued with all checkpoints intact; the newest due cutoff is claimed first.

@@ -435,13 +435,14 @@ class AlpacaClient:
         feed: str,
         adjustment: str = "raw",
     ) -> dict[str, list[dict[str, Any]]]:
-        if not symbols:
+        active_symbols = list(dict.fromkeys(symbols))
+        if not active_symbols:
             return {}
         token: str | None = None
         out: dict[str, list[dict[str, Any]]] = {}
         while True:
             params: dict[str, Any] = {
-                "symbols": ",".join(symbols),
+                "symbols": ",".join(active_symbols),
                 "start": start.isoformat(),
                 "end": end.isoformat(),
                 "timeframe": timeframe,
@@ -452,11 +453,23 @@ class AlpacaClient:
             }
             if token:
                 params["page_token"] = token
-            data = await self._request(
-                "GET",
-                f"{self.settings.alpaca_data_base_url}/v2/stocks/bars",
-                params=params,
-            )
+            try:
+                data = await self._request(
+                    "GET",
+                    f"{self.settings.alpaca_data_base_url}/v2/stocks/bars",
+                    params=params,
+                )
+            except AlpacaError as exc:
+                invalid = extract_invalid_symbols(str(exc))
+                clean = [symbol for symbol in active_symbols if symbol not in invalid]
+                if invalid and clean and token is None:
+                    logger.warning("Removing invalid symbols from bar batch: %s", sorted(invalid))
+                    active_symbols = clean
+                    out = {}
+                    continue
+                if invalid and not clean:
+                    return {}
+                raise
             for symbol, rows in ((data or {}).get("bars") or {}).items():
                 out.setdefault(symbol, []).extend(rows or [])
             token = (data or {}).get("next_page_token")

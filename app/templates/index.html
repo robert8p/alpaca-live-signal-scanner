@@ -35,7 +35,7 @@
         <h2>Midday return signal</h2>
         <p>Return from the previous regular-session close has reached the frozen continuation threshold.</p>
         <div class="formula">Return ≥ {{ "%.6f"|format(midday_threshold) }}%</div>
-        <p class="caveat">Evaluated across the full observed universe using exact watched trades where available and the last completed minute bar otherwise.</p>
+        <p class="caveat">Reconstructed at the frozen 17:00 cutoff from SIP historical bars, then exact trades for movers where available.</p>
       </article>
     </section>
 
@@ -45,12 +45,12 @@
       <div class="panel-head">
         <div>
           <div class="eyebrow">ALPACA PROTECTION</div>
-          <h2>API-budget and stream health</h2>
+          <h2>API budget and REST reconstruction health</h2>
         </div>
         <span class="pill" id="ratePlan">Awaiting worker</span>
       </div>
       <div class="rate-grid" id="rateMetrics"></div>
-      <p class="muted small">REST requests share one rolling-window limiter. HTTP 429 responses pause the whole client, honour Alpaca's reset/retry headers, and resume the same paginated request. The market stream reconnects and resubscribes automatically.</p>
+      <p class="muted small">The scanner uses SIP REST only, so it does not consume an Alpaca WebSocket connection. HTTP 429 responses pause all requests, honour Alpaca's reset/retry headers, and resume the same page or symbol batch.</p>
     </section>
 
     <section class="panel">
@@ -124,10 +124,10 @@
           <h2>Manual research scan</h2>
         </div>
       </div>
-      <p class="muted">Creates a snapshot using the current moment. This is for deployment validation only and does not replace the frozen scheduled cutoffs.</p>
+      <p class="muted">Reconstructs today's exact frozen cutoff from SIP REST data. A future cutoff is rejected; a missed cutoff can be recreated without WebSocket state.</p>
       <div class="action-row">
-        <button class="button secondary manual-scan" data-type="preopen">Test pre-open scan</button>
-        <button class="button secondary manual-scan" data-type="midday">Test 17:00 scan</button>
+        <button class="button secondary manual-scan" data-type="preopen">Reconstruct today's 14:00 scan</button>
+        <button class="button secondary manual-scan" data-type="midday">Reconstruct today's 17:00 scan</button>
       </div>
     </section>
   </main>

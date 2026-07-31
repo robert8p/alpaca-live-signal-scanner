@@ -1,69 +1,47 @@
-# Alpaca Live Signal Scanner v1.1.0
+# Alpaca Live Signal Scanner v1.2.0
 
-Alert-only live scanner for the two frozen signals discovered and validated in the Alpaca +50% research project.
+Alert-only scanner for the two frozen Alpaca stock signals validated in the historical study.
 
-## Signals
+## Why v1.2.0 exists
 
-1. **14:00 London pre-open score**
-   - pre-market trade volume;
-   - median NBBO spread;
-   - one-second realised log volatility.
-2. **17:00 London continuation signal**
-   - return from the previous regular-session close greater than or equal to **13.776879%**.
+V1.1.0 depended on a continuous Alpaca SIP WebSocket. If another application used the account's permitted SIP stream connection, the scanner could load the asset universe but receive no bars or trades. Scheduled jobs then failed because no in-memory scanner state existed.
 
-The signal formulae and thresholds are unchanged from v1.0.0. This package adds operational protection and post-alert review; it does not retune the research.
+V1.2.0 uses **SIP REST only**:
 
-## New in v1.1.0
+- it does not open any market-data WebSocket;
+- it reconstructs the exact 14:00 and 17:00 London cutoffs from Alpaca historical SIP bars, trades and quotes;
+- it can recreate a missed cutoff after worker downtime;
+- every universe, symbol batch and exact candidate is checkpointed;
+- a failed job resumes only unfinished work;
+- the database refuses to claim a job before its cutoff;
+- a due 17:00 job pre-empts a slow pre-open catch-up and the pre-open job resumes afterwards.
 
-### Alpaca-limit protection
+No trading/order endpoint is present.
 
-- One shared rolling-window limiter for all market-data REST calls.
-- Separate conservative limiter for assets/calendar calls.
-- Defaults to 9,000 market-data requests/minute on Algo Trader Plus, leaving a 10% margin below Alpaca's published 10,000/minute allowance.
-- Basic/IEX test mode defaults to 180/minute, below Alpaca's published 200/minute allowance.
-- HTTP 429 responses do not immediately fail the job: the client honours `Retry-After` / rate-reset headers, pauses globally, and resumes the same paginated request.
-- Detail concurrency is automatically reduced when the configured RPM budget is small.
-- All bars, trades and quotes follow `next_page_token` until complete or the explicit safety cap is reached.
-- The live stream reconnects and resubscribes automatically.
-- API-budget, throttle and stream-reconnect diagnostics appear in the dashboard.
+## Frozen signals
 
-No software can guarantee that an external service will never be unavailable. The design prevents normal Alpaca quota pressure from discarding work and makes genuine external outages resumable.
+### 14:00 London pre-open
 
-### Historical performance review
+The whole Alpaca-tradable universe is screened using SIP one-minute bars from 04:00 ET to the frozen cutoff. The strongest candidates then receive exact trade and NBBO quote collection. The frozen score is:
 
-Every live alert is permanently recorded. After the regular session closes, the worker independently reviews each triggered stock and stores:
+`mean(z(log1p(trade volume)), -z(log1p(median spread bps)), z(realised second-log volatility))`
 
-- 5, 15, 30 and 60-minute return from the recorded alert price;
-- return to the regular-session close;
-- maximum post-alert gain;
-- maximum post-alert drawdown;
-- post-alert volume;
-- whether the stock subsequently reached +50% versus the previous close;
-- time of the first +50% hit;
-- data-quality flags.
+Alert threshold: `-0.007082378439967338`.
 
-Each alert review is its own resumable database item. A failure or deployment resumes only unresolved reviews. The dashboard includes filters, aggregate performance and CSV export.
+### 17:00 London
 
-These measurements are observational. They are not executable fill-adjusted trading returns.
+Stocks are screened using SIP one-minute bars from the US regular open to the frozen cutoff. Stocks above the 10% watch threshold receive an exact cutoff-trade reconstruction where available.
 
-## Production data requirement
+Alert threshold: return from prior regular-session close greater than `13.776879223878035%`.
 
-Full-universe production scanning uses `SCANNER_FEED=sip` and requires Alpaca Algo Trader Plus. Basic mode is available only as an IEX deployment test for up to 30 specified symbols.
+## Historical post-review
 
-## Safety
+Every alert is reviewed after the market close. The dashboard and CSV contain 5/15/30/60-minute returns, close return, maximum gain, maximum drawdown and whether +50% was later reached.
 
-- No order endpoint.
-- No automated trading.
-- No position management.
-- HTTP Basic authentication protects the dashboard.
-- Supabase service credentials remain server-side.
+## Requirements
 
-## Main files
+- Alpaca Algo Trader Plus with current/recent SIP REST entitlement.
+- Existing Supabase and Render deployment from v1.1.0, or a new Supabase project.
+- One Render web service and one Render background worker.
 
-- `DEPLOYMENT.md` — simple deployment instructions.
-- `supabase/schema.sql` — complete schema for a new deployment.
-- `supabase/migration_v1_1_0.sql` — upgrade from v1.0.0.
-- `SIGNAL_SPEC.md` — frozen signal definitions.
-- `RATE_LIMIT_SAFETY.md` — operational details.
-- `ARCHITECTURE.md` — application design.
-- `VALIDATION.md` — package checks.
+See `DEPLOYMENT.md`.

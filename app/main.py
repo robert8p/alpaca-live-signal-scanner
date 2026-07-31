@@ -51,6 +51,9 @@ def health() -> dict[str, object]:
         "app": "alpaca-live-signal-scanner",
         "trading_enabled": False,
         "performance_review_enabled": settings.performance_review_enabled,
+        "data_mode": settings.scanner_data_mode,
+        "websocket_in_use": False,
+        "feed": settings.scanner_feed,
     }
 
 
@@ -86,10 +89,15 @@ def api_status(_: str = Depends(authenticate)) -> JSONResponse:
                 "alerts": alerts,
                 "configuration": {
                     "feed": settings.scanner_feed,
+                    "data_mode": settings.scanner_data_mode,
+                    "websocket_in_use": False,
                     "alpaca_plan": settings.alpaca_plan,
                     "market_data_rpm": settings.alpaca_market_data_rpm,
                     "trading_api_rpm": settings.alpaca_trading_api_rpm,
                     "effective_detail_concurrency": settings.effective_detail_concurrency,
+                    "effective_batch_concurrency": settings.effective_batch_concurrency,
+                    "rest_symbol_batch_size": settings.rest_symbol_batch_size,
+                    "missed_scan_lookback_days": settings.missed_scan_lookback_days,
                     "preopen_time": f"{settings.preopen_decision_hour:02d}:{settings.preopen_decision_minute:02d}",
                     "midday_time": f"{settings.midday_decision_hour:02d}:{settings.midday_decision_minute:02d}",
                     "timezone": settings.signal_timezone,
@@ -216,15 +224,74 @@ def manual_scan(
     if scan_type not in {"preopen", "midday"}:
         raise HTTPException(400, "scan_type must be preopen or midday")
     now = datetime.now(timezone.utc).replace(microsecond=0)
+    london = ZoneInfo(settings.signal_timezone)
+    et = ZoneInfo("America/New_York")
+    trade_date = now.astimezone(et).date()
+    if scan_type == "preopen":
+        cutoff_local = datetime.combine(
+            trade_date,
+            datetime.min.time().replace(
+                hour=settings.preopen_decision_hour,
+                minute=settings.preopen_decision_minute,
+            ),
+            london,
+        )
+    else:
+        cutoff_local = datetime.combine(
+            trade_date,
+            datetime.min.time().replace(
+                hour=settings.midday_decision_hour,
+                minute=settings.midday_decision_minute,
+            ),
+            london,
+        )
+    cutoff = cutoff_local.astimezone(timezone.utc).replace(microsecond=0)
+    if cutoff > now:
+        raise HTTPException(409, f"The frozen {scan_type} cutoff has not occurred yet")
     store = get_store()
     try:
-        job = store.enqueue_job(
-            trade_date=now.astimezone(ZoneInfo("America/New_York")).date().isoformat(),
-            scan_type=scan_type,
-            cutoff_at=now.isoformat(),
-            source="manual_test",
-            parameters={"manual_test": True},
+        existing = store.select(
+            "live_scan_jobs",
+            filters={
+                "trade_date": f"eq.{trade_date.isoformat()}",
+                "scan_type": f"eq.{scan_type}",
+                "cutoff_at": f"eq.{cutoff.isoformat()}",
+            },
+            limit=1,
         )
+        if existing:
+            job = existing[0]
+            if job.get("status") in {"failed", "cancelled"}:
+                store.update(
+                    "live_scan_jobs",
+                    {"id": f"eq.{job['id']}"},
+                    {
+                        "status": "queued",
+                        "stage": "manual_rest_reconstruction_queued",
+                        "cancel_requested": False,
+                        "retry_count": 0,
+                        "completed_at": None,
+                        "last_error": None,
+                        "parameters": {
+                            **(job.get("parameters") or {}),
+                            "data_mode": settings.scanner_data_mode,
+                            "manual_reconstruction": True,
+                        },
+                    },
+                )
+                job = store.select("live_scan_jobs", filters={"id": f"eq.{job['id']}"}, limit=1)[0]
+        else:
+            job = store.enqueue_job(
+                trade_date=trade_date.isoformat(),
+                scan_type=scan_type,
+                cutoff_at=cutoff.isoformat(),
+                source="manual_rest_reconstruction",
+                parameters={
+                    "data_mode": settings.scanner_data_mode,
+                    "manual_reconstruction": True,
+                    "reconstructed_after_cutoff": True,
+                },
+            )
         return JSONResponse({"ok": True, "job": job})
     finally:
         store.close()
