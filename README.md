@@ -1,47 +1,112 @@
-# Alpaca Live Signal Scanner v1.2.0
+# Alpaca Net +3% Probability Scanner v2.0.0
 
-Alert-only scanner for the two frozen Alpaca stock signals validated in the historical study.
+Alert-only scanner for Alpaca-tradeable US stocks. It no longer treats a later +50% price as the objective.
 
-## Why v1.2.0 exists
+The app asks a more useful question at the established 14:00 and 17:00 London trigger points:
 
-V1.1.0 depended on a continuous Alpaca SIP WebSocket. If another application used the account's permitted SIP stream connection, the scanner could load the asset universe but receive no bars or trades. Scheduled jobs then failed because no in-memory scanner state existed.
+> Based only on earlier comparable observations, how likely is this stock to achieve at least +3% net after a conservative cost allowance, and is the expected outcome attractive enough to flag?
 
-V1.2.0 uses **SIP REST only**:
+## Core behaviour
 
-- it does not open any market-data WebSocket;
-- it reconstructs the exact 14:00 and 17:00 London cutoffs from Alpaca historical SIP bars, trades and quotes;
-- it can recreate a missed cutoff after worker downtime;
-- every universe, symbol batch and exact candidate is checkpointed;
-- a failed job resumes only unfinished work;
-- the database refuses to claim a job before its cutoff;
-- a due 17:00 job pre-empts a slow pre-open catch-up and the pre-open job resumes afterwards.
+- Screens the Alpaca-tradeable universe using **SIP REST only**.
+- Retains the existing 14:00 pre-open activity signal and 17:00 momentum trigger as **candidate generators**, not automatic trade recommendations.
+- Learns from completed historical and live post-alert outcomes.
+- Estimates:
+  - probability of achieving +3% net;
+  - conservative lower confidence bound;
+  - expected net return;
+  - probability of a drawdown of at least 5%;
+  - effective comparable sample size and distinct historical dates.
+- Applies liquidity, spread, security-type, fractionability and data-quality gates.
+- Flags every stock that independently passes the frozen gates.
+- Applies **no maximum number of stocks per day**.
+- Shows the total approximate GBP capital required at £100 per qualifying stock.
+- Stores and reviews every trigger, including rejected, watch and trade-grade candidates.
+- Places no orders.
 
-No trading/order endpoint is present.
+## Economic outcome definition
 
-## Frozen signals
+Default assumptions:
 
-### 14:00 London pre-open
+```text
+Target net return:          +3.0%
+Round-trip cost allowance:  0.5%
+Required gross move:        +3.5%
+Illustrative position:      £100
+Large-loss diagnostic:      -5.0%
+```
 
-The whole Alpaca-tradable universe is screened using SIP one-minute bars from 04:00 ET to the frozen cutoff. The strongest candidates then receive exact trade and NBBO quote collection. The frozen score is:
+A historical observation is labelled successful only when the price reaches the +3.5% gross target **before** a -5% stop or market close. If a one-minute bar contains both levels, the stop is conservatively assumed to occur first. If neither level is reached, the position is modelled as exiting at the regular-session close. The 0.5% cost allowance is deducted from every exit.
 
-`mean(z(log1p(trade volume)), -z(log1p(median spread bps)), z(realised second-log volatility))`
+Entry basis:
 
-Alert threshold: `-0.007082378439967338`.
+- **14:00 pre-open candidate:** first regular-session one-minute bar open after the US market opens. This is a conservative reproducible proxy, not a guaranteed executable quote.
+- **17:00 candidate:** stored cutoff price; the first post-cutoff bar open is used only when the cutoff price is unavailable.
 
-### 17:00 London
+These labels are suitable for probability calibration and monitoring, but they are not a full order-book execution backtest.
 
-Stocks are screened using SIP one-minute bars from the US regular open to the frozen cutoff. Stocks above the 10% watch threshold receive an exact cutoff-trade reconstruction where available.
+## Probability model
 
-Alert threshold: return from prior regular-session close greater than `13.776879223878035%`.
+The transparent `empirical_knn_v1` model uses only observations from dates earlier than the candidate date. By default, examples from the same symbol are excluded.
 
-## Historical post-review
+It compares each candidate with up to 75 historically similar observations using robustly scaled event-day features. Similar observations receive more weight; recent observations receive more weight than older ones.
 
-Every alert is reviewed after the market close. The dashboard and CSV contain 5/15/30/60-minute returns, close return, maximum gain, maximum drawdown and whether +50% was later reached.
+A candidate cannot become trade-grade unless all default gates pass:
 
-## Requirements
+```text
+Estimated P(+3% net):                 >= 65%
+Wilson lower confidence bound:        >= 55%
+Expected net return:                  >= +1%
+Estimated P(drawdown of 5% or worse): <= 25%
+Effective sample size:                >= 30
+Distinct historical dates:            >= 10
+```
 
-- Alpaca Algo Trader Plus with current/recent SIP REST entitlement.
-- Existing Supabase and Render deployment from v1.1.0, or a new Supabase project.
-- One Render web service and one Render background worker.
+It must also pass spread, displayed-liquidity, security-type and data-quality checks.
 
-See `DEPLOYMENT.md`.
+Before sufficient evidence exists, the app labels candidates **research** or **watch** rather than inventing confidence.
+
+## Calibration bootstrap
+
+The dashboard includes **Queue 30-day calibration**. It reconstructs the previous 30 calendar days at the frozen 14:00 and 17:00 cutoffs and reviews their subsequent outcomes.
+
+- Current-day live jobs retain priority.
+- Every job, batch and exact candidate is resumable.
+- All legacy v1.x outcome rows remain available for reporting but are excluded from model training because they do not preserve target-versus-stop ordering; legacy pre-open rows also used the wrong entry basis.
+- The calibration bootstrap recomputes clean v2 observations.
+
+## Decisions shown
+
+- **TRADE:** all model and practical-quality gates passed.
+- **WATCH:** trigger exists, but one or more probability/evidence gates failed.
+- **RESEARCH / CALIBRATION:** insufficient prior evidence or a historical bootstrap job.
+- **REJECT:** practical entry, security-type or data-quality gate failed.
+
+The dashboard ranks all rows by decision, estimated probability and expected return. It does not suppress valid candidates to enforce a daily count.
+
+## Historical review
+
+For every trigger, the app retains:
+
+- model inputs and probability at the decision time;
+- entry and price-basis source;
+- whether the +3% net target was subsequently reached;
+- time of first target reach;
+- simulated net return under the target-or-close rule;
+- maximum subsequent gain and drawdown;
+- return to close;
+- model eligibility and any exclusion reason.
+
+CSV export is paginated up to 100,000 rows rather than capped at 1,000.
+
+## Important limitations
+
+- A probability estimate is only as reliable as the number, diversity and relevance of earlier observations.
+- The first-bar/open and cutoff-price entry assumptions are not guaranteed fills.
+- The model does not yet incorporate broker-specific FX conversion, tax, borrow constraints or manual reaction latency beyond the defined data basis.
+- A short calibration window may be regime-specific.
+- No historical model can guarantee a positive return.
+
+Use this as a research and alerting tool. It contains no Alpaca order-submission code.
+
+See `DEPLOYMENT.md` and `MODEL_SPEC.md`.

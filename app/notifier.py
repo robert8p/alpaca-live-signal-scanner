@@ -114,32 +114,39 @@ def format_signal_digest(
     coverage_note: str | None = None,
 ) -> str:
     lines = [
-        f"{signal_name}",
+        signal_name,
         f"Date: {trade_date}",
         f"Decision cutoff: {cutoff_local}",
-        f"Matches: {total_matches}",
+        f"Trigger matches: {total_matches}",
     ]
     if coverage_note:
         lines.append(f"Coverage: {coverage_note}")
     lines.append("")
     if not rows:
-        lines.append("No stocks matched the frozen signal.")
+        lines.append("No trade-grade stocks passed the probability, expected-return, liquidity and downside gates.")
     else:
         for index, row in enumerate(rows, 1):
             symbol = row.get("symbol")
-            value = row.get("signal_value")
+            probability = row.get("probability")
+            lower = row.get("lower_bound")
+            expected = row.get("expected_net_return_pct")
+            confidence = row.get("confidence_grade") or "—"
             price = row.get("price")
-            if signal_name.lower().startswith("pre-open"):
-                lines.append(
-                    f"{index}. {symbol} — score {float(value):.3f}"
-                    + (f" — last ${float(price):,.4f}" if price else "")
-                )
-            else:
-                lines.append(
-                    f"{index}. {symbol} — {float(value):+.2f}%"
-                    + (f" — ${float(price):,.4f}" if price else "")
-                )
+            parts = [f"{index}. {symbol}"]
+            if probability is not None:
+                parts.append(f"P(+3% net) {float(probability)*100:.1f}%")
+            if lower is not None:
+                parts.append(f"lower {float(lower)*100:.1f}%")
+            if expected is not None:
+                parts.append(f"EV {float(expected):+.2f}%")
+            parts.append(f"confidence {confidence}")
+            if price:
+                parts.append(f"${float(price):,.4f}")
+            lines.append(" — ".join(parts))
     if dashboard_url:
         lines.extend(["", f"Dashboard: {dashboard_url}"])
-    lines.extend(["", "Research alert only. No order was placed."])
+    lines.extend([
+        "",
+        "Research alert only. No order was placed. All independently qualifying stocks are retained; there is no daily stock-count cap.",
+    ])
     return "\n".join(lines)

@@ -3,16 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Alpaca Live Signal Scanner</title>
+  <title>Alpaca Net +3% Probability Scanner</title>
   <link rel="stylesheet" href="/static/app.css?v={{ version }}">
 </head>
 <body>
   <main class="shell">
     <header class="hero">
       <div>
-        <div class="eyebrow">LIVE RESEARCH ALERTS</div>
-        <h1>Alpaca Signal Scanner</h1>
-        <p class="lede">Scans Alpaca-tradeable US stocks for the two historically validated signals, records every alert, and measures what happened afterwards. Alerts only—no order-placement capability.</p>
+        <div class="eyebrow">LIVE PROBABILITY RESEARCH</div>
+        <h1>Net +3% Probability Scanner</h1>
+        <p class="lede">Screens Alpaca-tradeable US stocks at the validated 14:00 and 17:00 trigger points, then flags every stock that independently passes the probability, expected-return, liquidity and downside gates. No daily stock-count cap. Alerts only—no orders.</p>
       </div>
       <div class="hero-actions">
         <span class="pill">v{{ version }}</span>
@@ -24,18 +24,16 @@
 
     <section class="signal-grid">
       <article class="signal-card">
-        <div class="signal-time">14:00 London</div>
-        <h2>Pre-open ranking signal</h2>
-        <p>Heavy pre-market trade volume, tighter median NBBO spread and higher one-second realised volatility.</p>
-        <div class="formula">Frozen score ≥ {{ "%.6f"|format(preopen_threshold) }}</div>
-        <p class="caveat">Whole-universe minute-bar screen, followed by exact raw-trade and NBBO analysis for the highest-priority candidates.</p>
+        <div class="signal-time">Economic objective</div>
+        <h2>At least {{ "%.1f"|format(target_net_pct) }}% net</h2>
+        <p>The post-review assumes a gross target of {{ "%.1f"|format(gross_target_pct) }}%, allowing {{ "%.1f"|format(cost_buffer_pct) }}% for spread, slippage, FX and probable fees.</p>
+        <div class="formula">Approx. £{{ "%.0f"|format(position_size_gbp) }} per independently qualifying stock</div>
       </article>
       <article class="signal-card">
-        <div class="signal-time">17:00 London</div>
-        <h2>Midday return signal</h2>
-        <p>Return from the previous regular-session close has reached the frozen continuation threshold.</p>
-        <div class="formula">Return ≥ {{ "%.6f"|format(midday_threshold) }}%</div>
-        <p class="caveat">Reconstructed at the frozen 17:00 cutoff from SIP historical bars, then exact trades for movers where available.</p>
+        <div class="signal-time">Trade-grade gate</div>
+        <h2>High probability, positive expected value</h2>
+        <p>A trade-grade alert requires a predicted probability of at least {{ "%.0f"|format(minimum_probability_pct) }}%, a conservative lower bound, positive expected net return, acceptable downside and executable liquidity.</p>
+        <div class="formula">Unlimited qualifying stocks · no forced trades</div>
       </article>
     </section>
 
@@ -44,73 +42,74 @@
     <section class="panel">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">ALPACA PROTECTION</div>
-          <h2>API budget and REST reconstruction health</h2>
+          <div class="eyebrow">MODEL READINESS</div>
+          <h2>Historical calibration</h2>
         </div>
-        <span class="pill" id="ratePlan">Awaiting worker</span>
+        <button id="calibrationButton" class="button secondary">Queue 30-day calibration</button>
       </div>
-      <div class="rate-grid" id="rateMetrics"></div>
-      <p class="muted small">The scanner uses SIP REST only, so it does not consume an Alpaca WebSocket connection. HTTP 429 responses pause all requests, honour Alpaca's reset/retry headers, and resume the same page or symbol batch.</p>
+      <div class="rate-grid" id="modelMetrics"></div>
+      <p class="muted small">Until the minimum number of earlier observations and distinct dates is available, candidates remain Watch/Research rather than being presented as trade-grade. Historical calibration is resumable and current-day scans take priority.</p>
     </section>
 
     <section class="panel">
       <div class="panel-head">
         <div>
           <div class="eyebrow">TODAY</div>
-          <h2>Signal matches</h2>
+          <h2>Probability-ranked candidates</h2>
         </div>
         <div class="tabs">
           <button class="tab active alert-tab" data-filter="all">All</button>
-          <button class="tab alert-tab" data-filter="preopen">Pre-open</button>
+          <button class="tab alert-tab" data-filter="trade">Trade-grade</button>
+          <button class="tab alert-tab" data-filter="watch">Watch</button>
+          <button class="tab alert-tab" data-filter="preopen">14:00</button>
           <button class="tab alert-tab" data-filter="midday">17:00</button>
         </div>
       </div>
       <div class="table-wrap">
-        <table>
+        <table class="probability-table">
           <thead>
-            <tr><th>Rank</th><th>Symbol</th><th>Signal</th><th>Value</th><th>Price</th><th>Quality</th></tr>
+            <tr><th>Rank</th><th>Symbol</th><th>Decision</th><th>Trigger</th><th>P(+3% net)</th><th>Lower bound</th><th>Expected net</th><th>Risk & evidence</th><th>£100 EV</th></tr>
           </thead>
           <tbody id="alertsBody"></tbody>
         </table>
       </div>
-      <div id="alertsEmpty" class="empty hidden">No signal matches have been recorded yet.</div>
+      <div id="alertsEmpty" class="empty hidden">No trigger candidates have been recorded today.</div>
+      <p class="muted small">Every independently qualifying stock is retained. The scanner does not arbitrarily select a maximum number of stocks per day.</p>
     </section>
 
     <section class="panel">
       <div class="panel-head">
         <div>
           <div class="eyebrow">POST-REVIEW</div>
-          <h2>Historical signal performance</h2>
+          <h2>Net-target performance</h2>
         </div>
         <div class="action-row">
           <div class="tabs">
             <button class="tab active history-tab" data-history-filter="all">All</button>
-            <button class="tab history-tab" data-history-filter="preopen">Pre-open</button>
+            <button class="tab history-tab" data-history-filter="trade">Trade-grade</button>
+            <button class="tab history-tab" data-history-filter="preopen">14:00</button>
             <button class="tab history-tab" data-history-filter="midday">17:00</button>
           </div>
-          <a class="button secondary link-button" href="/api/history.csv">Export CSV</a>
+          <a class="button secondary link-button" href="/api/history.csv">Export full CSV</a>
         </div>
       </div>
       <section class="history-summary" id="historySummary"></section>
       <div class="table-wrap">
         <table class="history-table">
           <thead>
-            <tr>
-              <th>Date</th><th>Symbol</th><th>Signal</th><th>Status</th><th>5m</th><th>30m</th><th>60m</th><th>Close</th><th>Max gain</th><th>Max drawdown</th><th>Hit +50%</th>
-            </tr>
+            <tr><th>Date</th><th>Symbol</th><th>Decision</th><th>Predicted</th><th>Entry</th><th>Target hit</th><th>Net return</th><th>Max gain</th><th>Max drawdown</th><th>Exit</th><th>Model eligible</th></tr>
           </thead>
           <tbody id="historyBody"></tbody>
         </table>
       </div>
-      <div id="historyEmpty" class="empty hidden">No alerts have reached post-market review yet.</div>
-      <p class="muted small">These are observational returns from the recorded alert price to later one-minute bars. They are not fill-adjusted trading returns.</p>
+      <div id="historyEmpty" class="empty hidden">No completed post-review outcomes yet.</div>
     </section>
 
     <section class="panel">
       <div class="panel-head">
         <div>
           <div class="eyebrow">RESUMABLE PIPELINE</div>
-          <h2>Scan jobs</h2>
+          <h2>Scan and calibration jobs</h2>
         </div>
         <button id="cancelAllButton" class="button danger">Cancel all queued/running work</button>
       </div>
@@ -118,16 +117,11 @@
     </section>
 
     <section class="panel compact">
-      <div class="panel-head">
-        <div>
-          <div class="eyebrow">DIAGNOSTIC</div>
-          <h2>Manual research scan</h2>
-        </div>
-      </div>
-      <p class="muted">Reconstructs today's exact frozen cutoff from SIP REST data. A future cutoff is rejected; a missed cutoff can be recreated without WebSocket state.</p>
+      <div class="panel-head"><div><div class="eyebrow">DIAGNOSTIC</div><h2>Manual cutoff reconstruction</h2></div></div>
+      <p class="muted">Reconstructs today's exact cutoff using SIP REST data. Future cutoffs are rejected; interrupted work resumes from saved symbol-batch checkpoints.</p>
       <div class="action-row">
-        <button class="button secondary manual-scan" data-type="preopen">Reconstruct today's 14:00 scan</button>
-        <button class="button secondary manual-scan" data-type="midday">Reconstruct today's 17:00 scan</button>
+        <button class="button secondary manual-scan" data-type="preopen">Reconstruct 14:00</button>
+        <button class="button secondary manual-scan" data-type="midday">Reconstruct 17:00</button>
       </div>
     </section>
   </main>

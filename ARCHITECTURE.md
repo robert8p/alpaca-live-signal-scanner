@@ -1,40 +1,59 @@
-# V1.2.0 architecture
+# V2.0.0 architecture
 
 ```text
 London-time scheduler
         │
+        ├── reconstructs exact 14:00 / 17:00 cutoffs with SIP REST
         ├── refuses future cutoffs
-        ├── recreates missed cutoffs (default lookback: 3 days)
+        └── restores missed/retried jobs from durable checkpoints
         ▼
-Durable scan job
+Candidate generation
         │
-        ├── active/tradable Alpaca universe (saved once)
-        ├── split-action exclusions
-        ├── SIP daily bars for prior close
-        ├── SIP one-minute bars in resumable symbol batches
+        ├── Alpaca active/tradeable universe and asset metadata
+        ├── 14:00 pre-open activity shortlist + exact trades/NBBO
+        └── 17:00 whole-universe momentum screen + exact cutoff quote/trade
         ▼
-Signal-specific stage
+Practical quality gates
         │
-        ├── 14:00: global coarse ranking → exact trades + NBBO quotes
-        └── 17:00: full-universe return screen → exact trades for movers
+        ├── ordinary security / tradeable / fractionability
+        ├── spread and displayed ask notional
+        └── data quality and corporate-action guards
         ▼
-Alerts + post-close outcome review
+Time-aware empirical probability model
+        │
+        ├── prior dates only
+        ├── same-symbol exclusion
+        ├── nearest comparable observations
+        ├── probability + Wilson lower bound
+        ├── expected net return
+        └── downside probability
+        ▼
+All independently qualifying stocks
+        │
+        ├── TRADE / WATCH / RESEARCH / REJECT
+        ├── no daily stock-count cap
+        ├── approximate £100 P&L and total capital requirement
+        └── dashboard + optional notification
+        ▼
+Post-close outcome review
+        │
+        ├── +3.5% gross target before -5% stop / close
+        ├── target-stop-close net result
+        ├── maximum gain/drawdown
+        └── reusable calibration observation
 ```
 
 ## Resumption boundaries
 
-`live_scan_batches` records each universe/coarse batch. Its compressed JSON artifact is stored under:
+- Durable scan job record.
+- Saved universe artifact.
+- Completed coarse symbol batches.
+- Completed exact candidates.
+- Independent post-close outcome jobs.
+- Independent historical calibration request.
 
-```text
-rest-jobs/<job-id>/<phase>/<batch-key>.json.gz
-```
+A failure retries the same job. Completed work is skipped.
 
-`live_scan_candidates` records each exact candidate. Completed batches and candidates are skipped after any worker crash, redeployment or HTTP failure.
+## Full-history calibration
 
-## Cutoff integrity
-
-All historical requests have an `end` at the frozen cutoff. Returned bars/trades/quotes are filtered again in code. A 15-second settlement delay allows Alpaca to publish the final pre-cutoff records without changing the cutoff itself.
-
-## 17:00 priority
-
-If a pre-open job is still running when the same day's 17:00 job becomes due, the worker cancels the task safely. The pre-open job is requeued with all checkpoints intact; the newest due cutoff is claimed first.
+The calibration request queues prior 14:00 and 17:00 cutoff jobs across the requested lookback. Live current-day work is claimed first. Historical jobs do not issue trade alerts; they only populate the model evidence base.

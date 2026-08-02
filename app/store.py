@@ -473,18 +473,37 @@ class SupabaseStore:
         return count
 
     def historical_performance(self, limit: int = 1000) -> list[dict[str, Any]]:
-        outcomes = self.select(
-            "live_signal_outcomes",
-            order="trade_date.desc,scan_type.asc,symbol.asc",
-            limit=limit,
-        )
+        # Supabase/PostgREST commonly caps a single response and very large `in`
+        # filters can exceed URL limits. Page outcomes and fetch matching alerts
+        # in bounded chunks so calibration/history exports remain reliable.
+        target = max(1, int(limit))
+        outcomes: list[dict[str, Any]] = []
+        offset = 0
+        page_size = min(1000, target)
+        while len(outcomes) < target:
+            page = self.select(
+                "live_signal_outcomes",
+                order="trade_date.desc,scan_type.asc,symbol.asc",
+                limit=min(page_size, target - len(outcomes)),
+                offset=offset,
+            )
+            outcomes.extend(page)
+            if len(page) < min(page_size, target - len(outcomes) + len(page)):
+                break
+            offset += len(page)
         if not outcomes:
             return []
-        alert_ids = [str(row["alert_id"]) for row in outcomes]
-        alerts = self.select_all(
-            "live_signal_alerts",
-            filters={"id": f"in.({','.join(alert_ids)})"},
-        )
+
+        unique_alert_ids = list(dict.fromkeys(str(row["alert_id"]) for row in outcomes))
+        alerts: list[dict[str, Any]] = []
+        for i in range(0, len(unique_alert_ids), 200):
+            chunk = unique_alert_ids[i : i + 200]
+            alerts.extend(
+                self.select_all(
+                    "live_signal_alerts",
+                    filters={"id": f"in.({','.join(chunk)})"},
+                )
+            )
         by_id = {int(row["id"]): row for row in alerts}
         rows: list[dict[str, Any]] = []
         for outcome in outcomes:
@@ -597,7 +616,12 @@ class SupabaseStore:
                     "last_error": "Cancelled by user",
                 },
             )
-        return {"scan_jobs": scan_count, "outcome_reviews": len(outcomes)}
+        calibration_count = self.cancel_calibration_requests()
+        return {
+            "scan_jobs": scan_count,
+            "outcome_reviews": len(outcomes),
+            "calibration_requests": calibration_count,
+        }
 
     def assert_outcome_active(self, outcome_id: int) -> None:
         rows = self.select(
@@ -617,3 +641,54 @@ class SupabaseStore:
             if status in counts:
                 counts[status] = int(row.get("count") or 0)
         return counts
+
+    def queue_calibration(self, lookback_days: int) -> dict[str, Any]:
+        rows = self.insert(
+            "live_calibration_requests",
+            {
+                "lookback_days": int(lookback_days),
+                "status": "queued",
+                "stage": "queued",
+            },
+        )
+        return rows[0] if isinstance(rows, list) and rows else {}
+
+    def claim_next_calibration(self) -> dict[str, Any] | None:
+        result = self.rpc("claim_next_live_calibration_request", {})
+        if isinstance(result, list) and result:
+            return result[0]
+        return None
+
+    def update_calibration(self, request_id: str, **values: Any) -> None:
+        values.setdefault("heartbeat_at", datetime.now(timezone.utc).isoformat())
+        self.update("live_calibration_requests", {"id": f"eq.{request_id}"}, values)
+
+    def calibration_requests(self, limit: int = 10) -> list[dict[str, Any]]:
+        return self.select(
+            "live_calibration_requests",
+            order="created_at.desc",
+            limit=limit,
+        )
+
+    def cancel_calibration_requests(self) -> int:
+        rows = self.select_all(
+            "live_calibration_requests",
+            select="id",
+            filters={"status": "in.(queued,running)"},
+        )
+        if rows:
+            self.update(
+                "live_calibration_requests",
+                {"status": "in.(queued,running)"},
+                {
+                    "status": "cancelled",
+                    "stage": "cancelled_by_user",
+                    "cancel_requested": True,
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "last_error": "Cancelled by user",
+                },
+            )
+        return len(rows)
+
+    def model_training_rows(self, limit: int = 100000) -> list[dict[str, Any]]:
+        return self.historical_performance(limit=limit)

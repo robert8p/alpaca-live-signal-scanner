@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: alpaca-live-signal-scanner-web
+    name: alpaca-net3-probability-scanner-web
     runtime: docker
     plan: free
     dockerfilePath: ./Dockerfile
@@ -21,7 +21,7 @@ services:
         value: production
 
   - type: worker
-    name: alpaca-live-signal-scanner-worker
+    name: alpaca-net3-probability-scanner-worker
     runtime: docker
     plan: starter
     dockerfilePath: ./Dockerfile
@@ -52,6 +52,8 @@ services:
         value: Europe/London
       - key: PREOPEN_EXACT_CANDIDATE_LIMIT
         value: "250"
+      - key: MIDDAY_WATCH_THRESHOLD_PCT
+        value: "10.0"
       - key: REST_SYMBOL_BATCH_SIZE
         value: "150"
       - key: REST_BATCH_CONCURRENCY
@@ -72,6 +74,53 @@ services:
         value: "10"
       - key: PERFORMANCE_REVIEW_RETRY_LIMIT
         value: "10"
+
+      # Net-return objective and practical entry gates.
+      - key: TARGET_NET_RETURN_PCT
+        value: "3.0"
+      - key: TOTAL_COST_BUFFER_PCT
+        value: "0.50"
+      - key: POSITION_SIZE_GBP
+        value: "100"
+      - key: POSITION_NOTIONAL_USD
+        value: "130"
+      - key: MIN_DISPLAYED_NOTIONAL_USD
+        value: "250"
+      - key: MAXIMUM_SPREAD_BPS
+        value: "100"
+      - key: MAXIMUM_LOSS_RISK_PCT
+        value: "5"
+
+      # Empirical probability model. There is deliberately no daily stock cap.
+      - key: MODEL_VERSION
+        value: empirical_knn_v1
+      - key: MODEL_MIN_EFFECTIVE_SAMPLES
+        value: "30"
+      - key: MODEL_MIN_DISTINCT_DATES
+        value: "10"
+      - key: MODEL_MAX_NEIGHBOURS
+        value: "75"
+      - key: MODEL_MIN_PROBABILITY
+        value: "0.65"
+      - key: MODEL_MIN_PROBABILITY_LOWER_BOUND
+        value: "0.55"
+      - key: MODEL_MIN_EXPECTED_NET_RETURN_PCT
+        value: "1.0"
+      - key: MODEL_MAX_PROBABILITY_LOSS_5PCT
+        value: "0.25"
+      - key: MODEL_RECENCY_HALF_LIFE_DAYS
+        value: "60"
+      - key: MODEL_EXCLUDE_SAME_SYMBOL
+        value: "true"
+      - key: CALIBRATION_DEFAULT_LOOKBACK_DAYS
+        value: "30"
+      - key: CALIBRATION_MAX_LOOKBACK_DAYS
+        value: "60"
+      - key: NOTIFY_WATCH_CANDIDATES
+        value: "false"
+      - key: ALERT_DIGEST_CHUNK_SIZE
+        value: "25"
+
       - key: TELEGRAM_BOT_TOKEN
         sync: false
       - key: TELEGRAM_CHAT_ID

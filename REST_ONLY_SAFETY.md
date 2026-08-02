@@ -1,14 +1,14 @@
 # SIP REST-only safety
 
-The scanner deliberately does not create a market-data WebSocket connection. This allows another Alpaca application to retain the SIP stream connection.
+The scanner does not open an Alpaca market-data WebSocket. It reconstructs each frozen cutoff using cutoff-bounded historical SIP REST requests.
 
-Alpaca market-data calls share one rolling-window limiter. With Algo Trader Plus, the default scanner budget is 9,000 requests/minute against the published 10,000/minute historical market-data allowance.
+This permits it to coexist with another application using the account's SIP stream connection.
 
-On HTTP 429 the client:
+Safeguards:
 
-1. reads `Retry-After` and rate-reset headers;
-2. pauses the shared REST limiter;
-3. retries the same request/page;
-4. leaves completed batch checkpoints untouched.
-
-Transient HTTP/network failures are retried. If a scan job fails, the same job is requeued and skips completed batches/candidates.
+- future cutoffs cannot be claimed;
+- missed cutoffs can be reconstructed;
+- returned records are filtered against the cutoff again in code;
+- universes, coarse batches and exact candidates are checkpointed;
+- current-day 17:00 work can pre-empt slower historical/pre-open catch-up;
+- historical calibration suppresses stale external notifications.

@@ -1,49 +1,63 @@
-# V1.2.0 simple upgrade instructions
+# V2.0.0 simple deployment instructions
 
-These steps upgrade the already-deployed v1.1.0 scanner. Existing alerts and historical performance records are retained.
+These steps upgrade the existing deployed SIP REST-only scanner. Existing jobs, alerts, outcome history and stored checkpoints are preserved.
 
-## 1. Suspend the worker
+## 1. Download and extract V2
+
+Download and extract `alpaca_net3_probability_scanner_v2.0.0.zip`.
+
+You will upload everything **inside** the extracted folder, not the ZIP itself.
+
+## 2. Suspend the Render worker
 
 In Render:
 
-1. Open `alpaca-live-signal-scanner-worker`.
+1. Open the current scanner worker.
 2. Select **Suspend service**.
 3. Wait until it shows **Suspended**.
 
 Leave the web service running.
 
-## 2. Run the Supabase migration
+## 3. Run the Supabase migration
 
-1. Open the Supabase project used by the live scanner.
-2. Open **SQL Editor → New query**.
-3. Open `supabase/migration_v1_2_0.sql` from this package.
-4. Copy all its contents into Supabase.
-5. Press **Run**.
+In the Supabase project used by this scanner:
 
-The migration:
+1. Open **SQL Editor → New query**.
+2. Open `supabase/migration_v2_0_0.sql` from the package.
+3. Copy all of it into the SQL Editor.
+4. Press **Run**.
 
-- creates resumable REST batch checkpoints;
-- prevents future jobs being claimed before their cutoff;
-- cancels legacy queued/running WebSocket work;
-- automatically requeues recent failed jobs whose error said no scanner state was available;
-- preserves completed jobs, alerts and outcome history.
+Expected result:
 
-For a completely new deployment, run `supabase/schema.sql` instead.
+```text
+Success. No rows returned
+```
 
-## 3. Replace the GitHub repository files
+This migration does not use or require `public.scans`. It changes only the standalone `live_*` scanner tables.
 
-1. Download and extract the v1.2.0 ZIP.
-2. Open the existing scanner GitHub repository.
-3. Select **Add file → Upload files**.
-4. Upload everything inside the extracted folder.
-5. Allow GitHub to replace the old files.
-6. Commit the changes.
+For a completely new deployment, run `supabase/schema.sql` instead of the migration.
 
-`render.yaml` must remain at the repository root.
+## 4. Replace the GitHub files
 
-## 4. Confirm the worker environment
+1. Open the existing scanner GitHub repository.
+2. Select **Add file → Upload files**.
+3. Upload everything inside the extracted V2 folder.
+4. Allow GitHub to replace the existing files.
+5. Commit the changes.
 
-Keep the existing Alpaca and Supabase credentials. Confirm these values in the Render worker:
+Confirm `render.yaml` remains at the repository root.
+
+## 5. Keep the existing Render services
+
+Because this is an upgrade, do not create another Blueprint unless you deliberately want separate services.
+
+The package names new Blueprint services `alpaca-net3-probability-scanner-*`, but your existing services may retain their old Render names. That is harmless; the deployed application version is what matters.
+
+Wait for both services to redeploy from GitHub.
+
+## 6. Confirm worker environment variables
+
+Keep the existing Alpaca and Supabase credentials. Confirm or add these worker values:
 
 ```text
 SCANNER_FEED=sip
@@ -51,21 +65,40 @@ SCANNER_DATA_MODE=sip_rest_only
 ALPACA_PLAN=algo_trader_plus
 ALPACA_MARKET_DATA_RPM=9000
 ALPACA_TRADING_API_RPM=180
+PREOPEN_EXACT_CANDIDATE_LIMIT=250
 REST_SYMBOL_BATCH_SIZE=150
 REST_BATCH_CONCURRENCY=8
 DETAIL_CONCURRENCY=12
-PREOPEN_EXACT_CANDIDATE_LIMIT=250
 MISSED_SCAN_LOOKBACK_DAYS=3
-REST_CUTOFF_SETTLE_SECONDS=15
 AUTO_RETRY_LIMIT=5
 PERFORMANCE_REVIEW_ENABLED=true
+
+TARGET_NET_RETURN_PCT=3.0
+TOTAL_COST_BUFFER_PCT=0.50
+POSITION_SIZE_GBP=100
+POSITION_NOTIONAL_USD=130
+MIN_DISPLAYED_NOTIONAL_USD=250
+MAXIMUM_SPREAD_BPS=100
+MAXIMUM_LOSS_RISK_PCT=5
+
+MODEL_VERSION=empirical_knn_v1
+MODEL_MIN_EFFECTIVE_SAMPLES=30
+MODEL_MIN_DISTINCT_DATES=10
+MODEL_MAX_NEIGHBOURS=75
+MODEL_MIN_PROBABILITY=0.65
+MODEL_MIN_PROBABILITY_LOWER_BOUND=0.55
+MODEL_MIN_EXPECTED_NET_RETURN_PCT=1.0
+MODEL_MAX_PROBABILITY_LOSS_5PCT=0.25
+MODEL_RECENCY_HALF_LIFE_DAYS=60
+MODEL_EXCLUDE_SAME_SYMBOL=true
+CALIBRATION_DEFAULT_LOOKBACK_DAYS=30
+CALIBRATION_MAX_LOOKBACK_DAYS=60
+NOTIFY_WATCH_CANDIDATES=false
 ```
 
-No WebSocket URL or IEX symbol list is required.
+There is deliberately no `MAX_STOCKS_PER_DAY` setting.
 
-## 5. Wait for deployment
-
-GitHub should redeploy both Render services. Wait until the web service is **Live**.
+## 7. Verify the web service
 
 Open:
 
@@ -73,105 +106,78 @@ Open:
 https://YOUR-SCANNER.onrender.com/health
 ```
 
-Expected response includes:
+Expected fields include:
 
 ```json
 {
   "status": "ok",
-  "version": "1.2.0",
-  "app": "alpaca-live-signal-scanner",
-  "trading_enabled": false,
+  "version": "2.0.0",
+  "app": "alpaca-net3-probability-scanner",
   "data_mode": "sip_rest_only",
   "websocket_in_use": false,
-  "feed": "sip"
+  "trading_enabled": false,
+  "target_net_return_pct": 3.0,
+  "daily_stock_limit": null
 }
 ```
 
-## 6. Resume the worker
+## 8. Resume the worker
 
-1. Return to the Render worker.
+1. Open the Render worker.
 2. Select **Resume service**.
 3. Open **Logs**.
 
-Healthy startup contains:
+A healthy worker should start, update its heartbeat and continue using SIP REST without opening a WebSocket.
+
+## 9. Queue the 30-day calibration
+
+Open the dashboard and press:
 
 ```text
-Starting SIP REST-only scanner worker
+Queue 30-day calibration
 ```
 
-It should not attempt to connect to `stream.data.alpaca.markets`.
+Do this once.
 
-## 7. Verify Supabase runtime
+The worker will reconstruct the previous 30 calendar days at both decision points. Current-day live scans take priority. The calibration can take time because it processes the complete historical candidate population and reviews whether the +3% net target was reached before the -5% stop or close.
 
-Run:
+If interrupted, do not create a replacement request. The same underlying jobs and completed batches are resumable.
 
-```sql
-select
-  version,
-  worker_status,
-  data_mode,
-  websocket_in_use,
-  feed,
-  scheduler_checked_at,
-  heartbeat_at,
-  last_error
-from public.live_scanner_runtime
-where id = 1;
-```
+## 10. Understand the initial output
 
-Expected:
+Before the evidence gates are met, candidates will show as **RESEARCH**, **CALIBRATION** or **WATCH**.
+
+A **TRADE** label is allowed only after the model has at least:
 
 ```text
-version = 1.2.0
-data_mode = sip_rest_only
-websocket_in_use = false
-feed = sip
-heartbeat_at = recent
+30 effective comparable observations
+10 distinct earlier trading dates
 ```
 
-## 8. Verify scheduling
+and all probability, expected-return, downside, spread and liquidity gates pass.
 
-The database now has a second safety guard: even if a future job is accidentally inserted, the worker cannot claim it before `cutoff_at`.
+The app will show every independently qualifying stock. It will not restrict the result to five stocks or any other arbitrary daily count.
 
-After a cutoff, query:
+## 11. Check model progress
 
-```sql
-select
-  trade_date,
-  scan_type,
-  cutoff_at,
-  source,
-  status,
-  stage,
-  processed_count,
-  candidate_count,
-  signal_count,
-  retry_count,
-  last_error
-from public.live_scan_jobs
-order by cutoff_at desc
-limit 10;
-```
+The dashboard shows:
 
-A missed cutoff is reconstructed automatically from SIP REST data. It does not require any WebSocket state.
+- completed model observations;
+- distinct model dates;
+- trade-grade alerts today;
+- watch/research candidates today;
+- calibration status.
 
-## 9. Manual reconstruction
+The historical CSV now includes the probabilities, decisions, reasons and net-target outcomes used for audit.
 
-The dashboard buttons now reconstruct today's **frozen scheduled cutoff**, not the current moment.
+## 12. Failure behaviour
 
-- A future cutoff is rejected.
-- A failed/cancelled job for today's cutoff is requeued.
-- Completed REST batches and candidates are reused.
+- Scan jobs automatically retry.
+- Completed universes, symbol batches and exact candidates are reused.
+- Outcome reviews retry independently.
+- Historical calibration creates resumable normal scan jobs.
+- Use **Retry and resume** on the same failed job rather than queuing duplicates.
 
-## 10. Failure behaviour
+## 13. Safety
 
-Do not create a replacement job after a failure. The same job automatically retries up to five times. If it ultimately fails, select **Retry and resume**.
-
-The app retains:
-
-- the saved universe;
-- every completed coarse symbol batch;
-- every completed exact candidate;
-- existing alerts and outcome records.
-
-Only unfinished work is repeated.
+The scanner remains alert-only. It has no Alpaca order endpoint and cannot buy or sell stocks.

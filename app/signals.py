@@ -91,11 +91,22 @@ class FrozenPreopenAccumulator:
             return
         sec = int(ts.timestamp())
         spread = ask - bid
+        bid_size = int(row.get("bs") if row.get("bs") is not None else row.get("bid_size") or 0)
+        ask_size = int(row.get("as") if row.get("as") is not None else row.get("ask_size") or 0)
         state = self.quote_seconds.setdefault(
-            sec, {"bid": bid, "ask": ask, "min_spread": spread}
+            sec,
+            {
+                "bid": bid,
+                "ask": ask,
+                "bid_size": bid_size,
+                "ask_size": ask_size,
+                "min_spread": spread,
+            },
         )
         state["bid"] = bid
         state["ask"] = ask
+        state["bid_size"] = bid_size
+        state["ask_size"] = ask_size
         state["min_spread"] = min(state["min_spread"], spread)
         self.quote_count += 1
 
@@ -111,12 +122,20 @@ class FrozenPreopenAccumulator:
             return None
         rv = realized_log_vol(self.last_trade_by_second)
         last_trade_second = max(self.last_trade_by_second)
+        last_quote_second = max(self.quote_seconds)
+        last_quote = self.quote_seconds[last_quote_second]
         return {
             "trade_volume": self.trade_volume,
             "median_spread_bps": med,
             "realized_second_log_vol": rv,
             "last_trade_price": self.last_trade_by_second[last_trade_second],
             "last_trade_at": datetime.fromtimestamp(last_trade_second, timezone.utc).isoformat(),
+            "last_quote_at": datetime.fromtimestamp(last_quote_second, timezone.utc).isoformat(),
+            "last_bid": last_quote.get("bid"),
+            "last_ask": last_quote.get("ask"),
+            "last_bid_size": last_quote.get("bid_size", 0),
+            "last_ask_size": last_quote.get("ask_size", 0),
+            "last_ask_notional": float(last_quote.get("ask") or 0) * int(last_quote.get("ask_size") or 0),
             "trade_seconds": len(self.last_trade_by_second),
             "quote_seconds": len(self.quote_seconds),
             "trade_count": self.trade_count,
@@ -171,6 +190,22 @@ class CoarseSymbolState:
         if not prior_close or not self.last_price:
             return None
         return (self.last_price / prior_close - 1.0) * 100.0
+
+    def trailing_return_pct(self, minutes: int) -> float | None:
+        if not self.closes_by_minute or not self.last_price or minutes <= 0:
+            return None
+        ordered = sorted(self.closes_by_minute.items())
+        last_minute = ordered[-1][0]
+        target = last_minute - minutes
+        prior = None
+        for minute, price in ordered:
+            if minute <= target:
+                prior = price
+            else:
+                break
+        if not prior or prior <= 0:
+            return None
+        return (self.last_price / prior - 1.0) * 100.0
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -354,76 +389,474 @@ def midday_matches(
     return rows
 
 
-def calculate_signal_outcome(
+# ---------------------------------------------------------------------------
+# V2: net +3% continuation objective and empirical probability model
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ProbabilityPrediction:
+    probability: float | None
+    lower_bound: float | None
+    expected_net_return_pct: float | None
+    probability_loss_5pct: float | None
+    effective_sample_size: float
+    raw_neighbour_count: int
+    distinct_dates: int
+    confidence_grade: str
+    decision: str
+    reasons: list[str]
+    model_version: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "predicted_success_probability": self.probability,
+            "probability_lower_bound": self.lower_bound,
+            "expected_net_return_pct": self.expected_net_return_pct,
+            "probability_loss_5pct": self.probability_loss_5pct,
+            "effective_sample_size": self.effective_sample_size,
+            "training_observation_count": self.raw_neighbour_count,
+            "training_distinct_dates": self.distinct_dates,
+            "confidence_grade": self.confidence_grade,
+            "decision": self.decision,
+            "decision_reasons": self.reasons,
+            "model_version": self.model_version,
+        }
+
+
+def _number(value: Any) -> float | None:
+    try:
+        if value is None:
+            return None
+        result = float(value)
+        return result if math.isfinite(result) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def alert_feature_vector(row: dict[str, Any]) -> dict[str, float]:
+    """Create a stable feature vector from an alert or candidate payload.
+
+    No ticker identity, future outcome, or post-cutoff value is used. Missing
+    features are permitted; distance calculation uses the available overlap.
+    """
+    details = row.get("details") or {}
+    exact = details.get("exact_metrics") or row.get("exact_metrics") or {}
+    coarse = details.get("coarse_metrics") or row.get("coarse_metrics") or {}
+    scan_type = str(row.get("scan_type") or "")
+    signal_value = _number(row.get("signal_value"))
+    price = _number(row.get("price") or exact.get("price") or exact.get("last_trade_price"))
+    volume = _number(
+        exact.get("trade_volume")
+        or coarse.get("coarse_volume")
+        or coarse.get("volume")
+    )
+    spread_bps = _number(
+        exact.get("spread_bps")
+        or exact.get("median_spread_bps")
+    )
+    values: dict[str, float | None] = {
+        "signal_value": signal_value,
+        "log_price": math.log(max(price, 1e-6)) if price and price > 0 else None,
+        "log_volume": math.log1p(max(volume or 0.0, 0.0)) if volume is not None else None,
+        "spread_bps": spread_bps,
+        "coarse_return_pct": _number(coarse.get("coarse_return_pct")),
+        "coarse_range_pct": _number(coarse.get("coarse_range_pct")),
+        "coarse_minute_rv": _number(coarse.get("coarse_minute_rv")),
+        "return_5m_pct": _number(coarse.get("return_5m_pct")),
+        "return_15m_pct": _number(coarse.get("return_15m_pct")),
+        "distance_from_high_pct": _number(coarse.get("distance_from_high_pct")),
+    }
+    if scan_type == "preopen":
+        values.update(
+            {
+                "exact_realized_vol": _number(exact.get("realized_second_log_vol")),
+                "quote_seconds": _number(exact.get("quote_seconds")),
+                "trade_seconds": _number(exact.get("trade_seconds")),
+            }
+        )
+    return {key: float(value) for key, value in values.items() if value is not None}
+
+
+def wilson_lower_bound(probability: float, effective_n: float, z: float = 1.96) -> float:
+    if effective_n <= 0:
+        return 0.0
+    p = min(1.0, max(0.0, probability))
+    denominator = 1.0 + z * z / effective_n
+    centre = p + z * z / (2.0 * effective_n)
+    margin = z * math.sqrt((p * (1.0 - p) + z * z / (4.0 * effective_n)) / effective_n)
+    return max(0.0, (centre - margin) / denominator)
+
+
+@dataclass
+class _TrainingExample:
+    trade_date: datetime
+    symbol: str
+    scan_type: str
+    features: dict[str, float]
+    success: float
+    net_return_pct: float
+    loss_5pct: float
+
+
+class EmpiricalContinuationModel:
+    """Transparent, time-aware nearest-neighbour probability estimator.
+
+    It is deliberately conservative: only earlier dates are used, same-symbol
+    examples can be excluded, and a Wilson lower bound plus expected-return and
+    downside gates are required before a candidate becomes trade-grade.
+    """
+
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        model_version: str,
+        current_trade_date: datetime,
+        target_net_pct: float,
+        cost_buffer_pct: float,
+        min_effective_samples: float,
+        min_distinct_dates: int,
+        max_neighbours: int,
+        min_probability: float,
+        min_lower_bound: float,
+        min_expected_net_return_pct: float,
+        max_probability_loss_5pct: float,
+        recency_half_life_days: float,
+        exclude_same_symbol: bool,
+    ) -> None:
+        self.model_version = model_version
+        self.current_trade_date = current_trade_date
+        self.target_net_pct = target_net_pct
+        self.cost_buffer_pct = cost_buffer_pct
+        self.gross_target_pct = target_net_pct + cost_buffer_pct
+        self.min_effective_samples = min_effective_samples
+        self.min_distinct_dates = min_distinct_dates
+        self.max_neighbours = max_neighbours
+        self.min_probability = min_probability
+        self.min_lower_bound = min_lower_bound
+        self.min_expected_net_return_pct = min_expected_net_return_pct
+        self.max_probability_loss_5pct = max_probability_loss_5pct
+        self.recency_half_life_days = max(1.0, recency_half_life_days)
+        self.exclude_same_symbol = exclude_same_symbol
+        self.examples = self._examples(rows)
+        self.examples_by_scan_type = {
+            scan_type: [example for example in self.examples if example.scan_type == scan_type]
+            for scan_type in ("preopen", "midday")
+        }
+        self.scales_by_scan_type = {
+            scan_type: self._robust_scale(examples)
+            for scan_type, examples in self.examples_by_scan_type.items()
+        }
+
+    def _examples(self, rows: list[dict[str, Any]]) -> list[_TrainingExample]:
+        out: list[_TrainingExample] = []
+        cutoff_date = self.current_trade_date.date()
+        for row in rows:
+            if str(row.get("status") or "") != "completed":
+                continue
+            try:
+                d = datetime.fromisoformat(str(row.get("trade_date")))
+            except ValueError:
+                continue
+            if d.date() >= cutoff_date:
+                continue
+            scan_type = str(row.get("scan_type") or "")
+            if scan_type not in {"preopen", "midday"}:
+                continue
+            eligible = row.get("eligible_for_model")
+            if eligible is False:
+                continue
+            success = row.get("success_net_target")
+            net_return = _number(row.get("net_return_pct"))
+            loss_5 = row.get("loss_5pct")
+
+            # V1.x summaries cannot establish target-vs-stop ordering and
+            # pre-open rows used the wrong entry basis. Only clean v2 outcomes
+            # are eligible for probability calibration.
+            if success is None or net_return is None:
+                continue
+            features = alert_feature_vector(row)
+            if len(features) < 3:
+                continue
+            out.append(
+                _TrainingExample(
+                    trade_date=d,
+                    symbol=str(row.get("symbol") or ""),
+                    scan_type=scan_type,
+                    features=features,
+                    success=1.0 if bool(success) else 0.0,
+                    net_return_pct=float(net_return),
+                    loss_5pct=1.0 if bool(loss_5) else 0.0,
+                )
+            )
+        return out
+
+    @staticmethod
+    def _robust_scale(examples: list[_TrainingExample]) -> dict[str, tuple[float, float]]:
+        keys = sorted({key for example in examples for key in example.features})
+        scales: dict[str, tuple[float, float]] = {}
+        for key in keys:
+            values = [e.features[key] for e in examples if key in e.features]
+            if not values:
+                continue
+            med = statistics.median(values)
+            deviations = [abs(value - med) for value in values]
+            mad = statistics.median(deviations) if deviations else 0.0
+            scale = max(1e-9, 1.4826 * mad)
+            if scale <= 1e-8 and len(values) > 1:
+                scale = max(1e-9, statistics.pstdev(values))
+            scales[key] = (med, scale)
+        return scales
+
+    def predict(
+        self,
+        row: dict[str, Any],
+        *,
+        quality_reasons: list[str] | None = None,
+        force_research_only: bool = False,
+    ) -> ProbabilityPrediction:
+        scan_type = str(row.get("scan_type") or "")
+        symbol = str(row.get("symbol") or "")
+        features = alert_feature_vector(row)
+        pool = self.examples_by_scan_type.get(scan_type, [])
+        if self.exclude_same_symbol:
+            pool = [e for e in pool if e.symbol != symbol]
+        reasons = list(quality_reasons or [])
+        if len(features) < 3:
+            reasons.append("insufficient_candidate_features")
+        if not pool:
+            reasons.append("no_prior_calibration_examples")
+        if len(features) < 3 or not pool:
+            return ProbabilityPrediction(
+                probability=None,
+                lower_bound=None,
+                expected_net_return_pct=None,
+                probability_loss_5pct=None,
+                effective_sample_size=0.0,
+                raw_neighbour_count=0,
+                distinct_dates=0,
+                confidence_grade="unavailable",
+                decision="research",
+                reasons=sorted(set(reasons)),
+                model_version=self.model_version,
+            )
+
+        scales = self.scales_by_scan_type.get(scan_type, {})
+        ranked: list[tuple[float, _TrainingExample, int]] = []
+        for example in pool:
+            shared = [key for key in features if key in example.features and key in scales]
+            if len(shared) < 3:
+                continue
+            squared = 0.0
+            for key in shared:
+                _, scale = scales[key]
+                squared += ((features[key] - example.features[key]) / scale) ** 2
+            distance = math.sqrt(squared / len(shared))
+            ranked.append((distance, example, len(shared)))
+        ranked.sort(key=lambda item: item[0])
+        neighbours = ranked[: max(1, self.max_neighbours)]
+        if not neighbours:
+            reasons.append("no_comparable_historical_examples")
+            return ProbabilityPrediction(
+                None, None, None, None, 0.0, 0, 0, "unavailable", "research",
+                sorted(set(reasons)), self.model_version,
+            )
+
+        weights: list[float] = []
+        for distance, example, _ in neighbours:
+            age_days = max(0, (self.current_trade_date.date() - example.trade_date.date()).days)
+            recency = 0.5 ** (age_days / self.recency_half_life_days)
+            similarity = math.exp(-0.5 * min(distance, 8.0) ** 2)
+            weights.append(max(1e-6, similarity * recency))
+        total_weight = sum(weights)
+        effective_n = total_weight * total_weight / sum(weight * weight for weight in weights)
+        successes = sum(weight * example.success for weight, (_, example, _) in zip(weights, neighbours))
+        weighted_net = sum(weight * example.net_return_pct for weight, (_, example, _) in zip(weights, neighbours)) / total_weight
+        weighted_loss = sum(weight * example.loss_5pct for weight, (_, example, _) in zip(weights, neighbours)) / total_weight
+        global_rate = statistics.fmean(example.success for example in pool)
+        prior_strength = 6.0
+        probability = (successes + prior_strength * global_rate) / (total_weight + prior_strength)
+        lower = wilson_lower_bound(probability, effective_n)
+        distinct_dates = len({example.trade_date.date() for _, example, _ in neighbours})
+
+        if effective_n >= 50 and distinct_dates >= 15:
+            confidence = "high"
+        elif effective_n >= self.min_effective_samples and distinct_dates >= self.min_distinct_dates:
+            confidence = "medium"
+        else:
+            confidence = "low"
+            reasons.append("insufficient_calibration_depth")
+        if probability < self.min_probability:
+            reasons.append("probability_below_gate")
+        if lower < self.min_lower_bound:
+            reasons.append("lower_confidence_bound_below_gate")
+        if weighted_net < self.min_expected_net_return_pct:
+            reasons.append("expected_net_return_below_gate")
+        if weighted_loss > self.max_probability_loss_5pct:
+            reasons.append("downside_probability_above_gate")
+        if force_research_only:
+            reasons.append("historical_calibration_job")
+
+        pass_model = (
+            effective_n >= self.min_effective_samples
+            and distinct_dates >= self.min_distinct_dates
+            and probability >= self.min_probability
+            and lower >= self.min_lower_bound
+            and weighted_net >= self.min_expected_net_return_pct
+            and weighted_loss <= self.max_probability_loss_5pct
+            and not quality_reasons
+            and not force_research_only
+        )
+        return ProbabilityPrediction(
+            probability=probability,
+            lower_bound=lower,
+            expected_net_return_pct=weighted_net,
+            probability_loss_5pct=weighted_loss,
+            effective_sample_size=effective_n,
+            raw_neighbour_count=len(neighbours),
+            distinct_dates=distinct_dates,
+            confidence_grade=confidence,
+            decision="trade" if pass_model else ("watch" if not force_research_only else "calibration"),
+            reasons=sorted(set(reasons)),
+            model_version=self.model_version,
+        )
+
+
+def calculate_net_target_outcome(
     *,
+    scan_type: str,
     signal_at: datetime,
     signal_price: float | None,
-    prior_close: float | None,
+    market_open_at: datetime,
+    target_net_pct: float,
+    cost_buffer_pct: float,
     bars: list[dict[str, Any]],
+    stop_loss_pct: float = 5.0,
 ) -> dict[str, Any]:
-    """Summarise post-alert price performance from fully paginated one-minute bars.
+    """Execution-aware-enough post review for a fixed target/close strategy.
 
-    This is a post-review measurement, not an execution simulation. Returns use
-    the recorded signal price where available; otherwise the first post-signal
-    bar open is used and explicitly flagged.
+    Midday entry uses the recorded cutoff price. Pre-open entry uses the first
+    regular-session bar open, because the 14:00 alert is a planning signal and a
+    purchase cannot occur in the regular session until the market opens.
+    A conservative cost buffer is deducted from every exit. Success requires
+    the gross target to be reached before a fixed stop or market close. When a
+    one-minute bar contains both target and stop, the stop is assumed first.
     """
     cutoff = parse_ts(signal_at)
+    open_at = parse_ts(market_open_at)
     cleaned: list[tuple[datetime, float, float, float, float, int]] = []
     for row in bars:
         ts = parse_ts(row.get("t") or row.get("timestamp"))
-        if ts < cutoff:
-            continue
         open_price = float(row.get("o") if row.get("o") is not None else row.get("open") or 0)
         high = float(row.get("h") if row.get("h") is not None else row.get("high") or 0)
         low = float(row.get("l") if row.get("l") is not None else row.get("low") or 0)
         close = float(row.get("c") if row.get("c") is not None else row.get("close") or 0)
         volume = int(row.get("v") if row.get("v") is not None else row.get("volume") or 0)
-        if close > 0 and high > 0 and low > 0:
+        if high > 0 and low > 0 and close > 0:
             cleaned.append((ts, open_price or close, high, low, close, volume))
     cleaned.sort(key=lambda item: item[0])
-    if not cleaned:
-        raise ValueError("No post-signal minute bars were available")
-
-    basis = float(signal_price or 0)
-    basis_source = "alert_price"
+    if scan_type == "preopen":
+        eligible = [row for row in cleaned if row[0] >= open_at]
+        if not eligible:
+            raise ValueError("No regular-session bars were available after the pre-open alert")
+        basis = eligible[0][1]
+        entry_at = eligible[0][0]
+        basis_source = "first_regular_session_bar_open_proxy"
+        path = eligible
+    else:
+        eligible = [row for row in cleaned if row[0] >= cutoff]
+        if not eligible:
+            raise ValueError("No post-signal bars were available")
+        basis = float(signal_price or 0)
+        basis_source = "alert_price"
+        if basis <= 0:
+            basis = eligible[0][1]
+            basis_source = "first_post_signal_bar_open_proxy"
+        entry_at = cutoff
+        path = eligible
     if basis <= 0:
-        basis = cleaned[0][1]
-        basis_source = "first_post_signal_bar_open_proxy"
-    if basis <= 0:
-        raise ValueError("No valid signal-price basis was available")
+        raise ValueError("No valid entry-price basis was available")
 
-    def ret(price: float | None) -> float | None:
-        return None if price is None or price <= 0 else (price / basis - 1.0) * 100.0
+    gross_target_pct = target_net_pct + cost_buffer_pct
+    target_price = basis * (1.0 + gross_target_pct / 100.0)
+    stop_loss_pct = abs(float(stop_loss_pct))
+    stop_price = basis * (1.0 - stop_loss_pct / 100.0)
 
-    horizon_returns: dict[str, float | None] = {}
-    for minutes in (5, 15, 30, 60):
-        target = cutoff + timedelta(minutes=minutes)
-        selected = next((row for row in cleaned if row[0] >= target), None)
-        horizon_returns[f"return_{minutes}m_pct"] = ret(selected[4]) if selected else None
+    first_target = None
+    first_stop = None
+    exit_index = len(path) - 1
+    for index, row in enumerate(path):
+        target_touched = row[2] >= target_price
+        stop_touched = row[3] <= stop_price
+        # Minute bars do not reveal intrabar ordering. The conservative rule is
+        # to assume the stop occurred first whenever both levels appear.
+        if stop_touched:
+            first_stop = row
+            exit_index = index
+            break
+        if target_touched:
+            first_target = row
+            exit_index = index
+            break
 
-    highest = max(row[2] for row in cleaned)
-    lowest = min(row[3] for row in cleaned)
-    final_close = cleaned[-1][4]
-    threshold_price = float(prior_close or 0) * 1.5 if prior_close and prior_close > 0 else None
-    threshold_hit = None
-    if threshold_price:
-        threshold_hit = next((row[0] for row in cleaned if row[2] >= threshold_price), None)
-
+    observed_path = path[: exit_index + 1]
+    highest = max(row[2] for row in observed_path)
+    lowest = min(row[3] for row in observed_path)
+    final_close = path[-1][4]
+    close_return = (final_close / basis - 1.0) * 100.0
+    if first_target:
+        gross_return = gross_target_pct
+        net_return = target_net_pct
+        exit_price = target_price
+        exit_at = first_target[0]
+        exit_reason = "net_target_limit_assumed_filled"
+    elif first_stop:
+        gross_return = -stop_loss_pct
+        net_return = -stop_loss_pct - cost_buffer_pct
+        exit_price = stop_price
+        exit_at = first_stop[0]
+        exit_reason = "stop_loss_assumed_filled"
+    else:
+        gross_return = close_return
+        net_return = close_return - cost_buffer_pct
+        exit_price = final_close
+        exit_at = path[-1][0]
+        exit_reason = "market_close_proxy"
+    max_gain = (highest / basis - 1.0) * 100.0
+    max_drawdown = (lowest / basis - 1.0) * 100.0
     return {
         "signal_price_basis": basis,
         "signal_price_basis_source": basis_source,
-        "bar_count": len(cleaned),
-        "first_bar_at": cleaned[0][0].isoformat(),
-        "last_bar_at": cleaned[-1][0].isoformat(),
-        **horizon_returns,
+        "entry_at": entry_at.isoformat(),
+        "entry_price": basis,
+        "entry_source": basis_source,
+        "target_net_pct": target_net_pct,
+        "cost_buffer_pct": cost_buffer_pct,
+        "gross_target_pct": gross_target_pct,
+        "gross_target_price": target_price,
+        "stop_loss_pct": stop_loss_pct,
+        "stop_price": stop_price,
+        "target_hit": bool(first_target),
+        "first_target_hit_at": first_target[0].isoformat() if first_target else None,
+        "stop_hit": bool(first_stop),
+        "first_stop_hit_at": first_stop[0].isoformat() if first_stop else None,
+        "simulated_exit_at": exit_at.isoformat(),
+        "simulated_exit_price": exit_price,
+        "simulated_exit_reason": exit_reason,
+        "gross_return_pct": gross_return,
+        "net_return_pct": net_return,
+        "success_net_target": bool(first_target),
+        "loss_5pct": bool(first_stop) if abs(stop_loss_pct - 5.0) < 1e-9 else max_drawdown <= -5.0,
+        "eligible_for_model": True,
+        "model_exclusion_reason": None,
+        "max_gain_pct": max_gain,
+        "max_drawdown_pct": max_drawdown,
+        "return_to_close_pct": close_return,
         "close_price": final_close,
-        "return_to_close_pct": ret(final_close),
         "post_signal_high": highest,
-        "max_gain_pct": ret(highest),
         "post_signal_low": lowest,
-        "max_drawdown_pct": ret(lowest),
-        "post_signal_volume": sum(row[5] for row in cleaned),
-        "threshold_price": threshold_price,
-        "hit_50pct_threshold": bool(threshold_hit),
-        "first_50pct_hit_at": threshold_hit.isoformat() if threshold_hit else None,
+        "post_signal_volume": sum(row[5] for row in path),
+        "bar_count": len(path),
+        "first_bar_at": path[0][0].isoformat(),
+        "last_bar_at": path[-1][0].isoformat(),
     }

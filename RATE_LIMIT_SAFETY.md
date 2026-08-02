@@ -1,14 +1,25 @@
-# SIP REST-only safety
+# Alpaca request-limit safety
 
-The scanner deliberately does not create a market-data WebSocket connection. This allows another Alpaca application to retain the SIP stream connection.
+V2.0.0 remains SIP REST-only and uses one shared rolling request budget across market-data calls.
 
-Alpaca market-data calls share one rolling-window limiter. With Algo Trader Plus, the default scanner budget is 9,000 requests/minute against the published 10,000/minute historical market-data allowance.
+Default controls:
 
-On HTTP 429 the client:
+```text
+ALPACA_MARKET_DATA_RPM=9000
+ALPACA_TRADING_API_RPM=180
+REST_SYMBOL_BATCH_SIZE=150
+REST_BATCH_CONCURRENCY=8
+DETAIL_CONCURRENCY=12
+ALPACA_MAX_RATE_LIMIT_RETRIES=120
+```
 
-1. reads `Retry-After` and rate-reset headers;
-2. pauses the shared REST limiter;
-3. retries the same request/page;
-4. leaves completed batch checkpoints untouched.
+The client:
 
-Transient HTTP/network failures are retried. If a scan job fails, the same job is requeued and skips completed batches/candidates.
+- follows every pagination token;
+- honours rate-limit and retry headers where supplied;
+- pauses globally after HTTP 429;
+- retries the same request/page;
+- reduces effective concurrency when a lower RPM budget is configured;
+- stores completed scan batches and exact candidates before continuing.
+
+An ordinary limit interruption should delay work rather than erase it. A failed job resumes from durable checkpoints.

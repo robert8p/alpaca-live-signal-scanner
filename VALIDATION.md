@@ -1,13 +1,28 @@
 # Validation
 
-- Python compilation: passed
-- JavaScript syntax validation: passed
-- Automated tests: 30 passed
-- Health endpoint verifies alert-only, SIP REST-only mode
-- No WebSocket dependency in worker or requirements
-- No Alpaca order endpoint in application source
-- Database claim function requires `cutoff_at <= now()`
-- Durable `live_scan_batches` schema present
-- Frozen pre-open and 17:00 thresholds unchanged
+The package is validated locally, not against the user's live Alpaca/Supabase deployment.
 
-The package has not been run against the user's live Alpaca/Supabase deployment. Operational validation occurs after the migration and redeployment.
+Checks performed (34 automated tests passed):
+
+- Python compilation.
+- JavaScript syntax validation.
+- FastAPI health endpoint.
+- Standalone schema and upgrade migration presence.
+- SIP REST-only mode and no WebSocket dependency.
+- No Alpaca order endpoint or order-placement function.
+- +3% net / +3.5% gross outcome calculation.
+- Pre-open post-open entry basis.
+- Wilson confidence-bound calculation.
+- Time-aware no-history model behaviour.
+- No daily stock-count cap in configuration or output logic.
+- Resumable scan/calibration tables and claim functions.
+- ZIP integrity and package manifest.
+
+Operational validation after deployment should confirm:
+
+1. `/health` reports version 2.0.0.
+2. Worker heartbeat is current.
+3. The 30-day calibration request completes or resumes after interruption.
+4. Model observation/date counts increase.
+5. Historical jobs issue no retrospective external trade alerts.
+6. Current-day alerts retain all independently qualifying rows.

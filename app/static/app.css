@@ -103,3 +103,9 @@ tbody tr:hover { background: rgba(97,237,182,.035); }
 .status.pending { color: var(--warning); background: rgba(255,213,106,.08); }
 @media (max-width: 1200px) { .rate-grid { grid-template-columns: repeat(4, 1fr); } .history-summary { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 760px) { .rate-grid, .history-summary { grid-template-columns: repeat(2, 1fr); } }
+.probability-table { min-width: 1220px; }
+.tiny { color: var(--muted); font-size: .66rem; margin-top: 3px; max-width: 420px; }
+.status.decision-trade { color: #071711; background: var(--lime); }
+.status.decision-watch { color: var(--warning); background: rgba(255,213,106,.09); }
+.status.decision-research, .status.decision-calibration { color: #a9c7ff; background: rgba(137,177,255,.10); }
+.status.decision-reject { color: var(--danger); background: rgba(255,115,115,.09); }

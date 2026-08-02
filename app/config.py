@@ -23,7 +23,7 @@ def _float(name: str, default: float) -> float:
 
 @dataclass(frozen=True)
 class Settings:
-    version: str = "1.2.0"
+    version: str = "2.0.0"
     alpaca_api_key: str = os.getenv("ALPACA_API_KEY", "")
     alpaca_secret_key: str = os.getenv("ALPACA_SECRET_KEY", "")
     alpaca_trading_base_url: str = os.getenv(
@@ -33,14 +33,12 @@ class Settings:
         "ALPACA_DATA_BASE_URL", "https://data.alpaca.markets"
     )
 
-    # Production scanner is deliberately REST-only. This allows it to use SIP
-    # while another app occupies the account's SIP WebSocket connection.
+    # SIP REST-only: the scanner deliberately opens no market-data WebSocket.
     scanner_feed: str = os.getenv("SCANNER_FEED", "sip").lower()
     scanner_data_mode: str = os.getenv("SCANNER_DATA_MODE", "sip_rest_only").lower()
     alpaca_plan: str = os.getenv("ALPACA_PLAN", "algo_trader_plus").lower()
 
-    # Alpaca publishes 10,000 market-data calls/minute for Algo Trader Plus.
-    # Keep a safety margin and share one limiter across every REST endpoint.
+    # One shared safety budget across every Alpaca market-data endpoint.
     alpaca_market_data_rpm: int = _int("ALPACA_MARKET_DATA_RPM", 9000)
     alpaca_trading_api_rpm: int = _int("ALPACA_TRADING_API_RPM", 180)
     alpaca_rate_window_seconds: int = _int("ALPACA_RATE_WINDOW_SECONDS", 60)
@@ -62,13 +60,41 @@ class Settings:
     midday_decision_hour: int = _int("MIDDAY_DECISION_HOUR", 17)
     midday_decision_minute: int = _int("MIDDAY_DECISION_MINUTE", 0)
 
-    # Exact pre-open trade/quote collection is the expensive stage. The whole
-    # universe is still screened with minute bars first.
+    # Existing validated trigger definitions remain candidate generators only.
     preopen_exact_candidate_limit: int = _int("PREOPEN_EXACT_CANDIDATE_LIMIT", 250)
-    preopen_alert_top_n: int = _int("PREOPEN_ALERT_TOP_N", 20)
-    midday_alert_top_n: int = _int("MIDDAY_ALERT_TOP_N", 50)
     midday_watch_threshold_pct: float = _float("MIDDAY_WATCH_THRESHOLD_PCT", 10.0)
     midday_exact_lookback_minutes: int = _int("MIDDAY_EXACT_LOOKBACK_MINUTES", 180)
+
+    # New economic objective. Percentages are currency-invariant; the GBP value
+    # is used only to display the approximate capital requirement and P&L.
+    target_net_return_pct: float = _float("TARGET_NET_RETURN_PCT", 3.0)
+    total_cost_buffer_pct: float = _float("TOTAL_COST_BUFFER_PCT", 0.50)
+    position_size_gbp: float = _float("POSITION_SIZE_GBP", 100.0)
+    position_notional_usd: float = _float("POSITION_NOTIONAL_USD", 130.0)
+    minimum_displayed_notional_usd: float = _float("MIN_DISPLAYED_NOTIONAL_USD", 250.0)
+    maximum_spread_bps: float = _float("MAXIMUM_SPREAD_BPS", 100.0)
+    maximum_loss_risk_pct: float = _float("MAXIMUM_LOSS_RISK_PCT", 5.0)
+
+    # Conservative empirical probability gate. There is deliberately no maximum
+    # number of qualifying stocks per day: every independently qualifying stock
+    # is retained and flagged.
+    model_version: str = os.getenv("MODEL_VERSION", "empirical_knn_v1")
+    model_min_effective_samples: float = _float("MODEL_MIN_EFFECTIVE_SAMPLES", 30.0)
+    model_min_distinct_dates: int = _int("MODEL_MIN_DISTINCT_DATES", 10)
+    model_max_neighbours: int = _int("MODEL_MAX_NEIGHBOURS", 75)
+    model_min_probability: float = _float("MODEL_MIN_PROBABILITY", 0.65)
+    model_min_probability_lower_bound: float = _float("MODEL_MIN_PROBABILITY_LOWER_BOUND", 0.55)
+    model_min_expected_net_return_pct: float = _float("MODEL_MIN_EXPECTED_NET_RETURN_PCT", 1.0)
+    model_max_probability_loss_5pct: float = _float("MODEL_MAX_PROBABILITY_LOSS_5PCT", 0.25)
+    model_recency_half_life_days: float = _float("MODEL_RECENCY_HALF_LIFE_DAYS", 60.0)
+    model_exclude_same_symbol: bool = _bool("MODEL_EXCLUDE_SAME_SYMBOL", True)
+    notify_watch_candidates: bool = _bool("NOTIFY_WATCH_CANDIDATES", False)
+    alert_digest_chunk_size: int = _int("ALERT_DIGEST_CHUNK_SIZE", 25)
+
+    # Historical calibration bootstrap. The button queues up to 30 calendar days;
+    # current-day scans are always prioritised by the job claim function.
+    calibration_default_lookback_days: int = _int("CALIBRATION_DEFAULT_LOOKBACK_DAYS", 30)
+    calibration_max_lookback_days: int = _int("CALIBRATION_MAX_LOOKBACK_DAYS", 60)
 
     worker_poll_seconds: int = _int("WORKER_POLL_SECONDS", 10)
     rest_cutoff_settle_seconds: int = _int("REST_CUTOFF_SETTLE_SECONDS", 15)
@@ -76,7 +102,6 @@ class Settings:
     stale_job_minutes: int = _int("STALE_JOB_MINUTES", 20)
     lease_seconds: int = _int("SCANNER_LEASE_SECONDS", 60)
 
-    # REST reconstruction settings.
     rest_symbol_batch_size: int = _int("REST_SYMBOL_BATCH_SIZE", 150)
     rest_batch_concurrency: int = _int("REST_BATCH_CONCURRENCY", 8)
     detail_concurrency: int = _int("DETAIL_CONCURRENCY", 12)
@@ -102,6 +127,10 @@ class Settings:
     smtp_use_tls: bool = _bool("SMTP_USE_TLS", True)
     alert_email_from: str = os.getenv("ALERT_EMAIL_FROM", "")
     alert_email_to: str = os.getenv("ALERT_EMAIL_TO", "")
+
+    @property
+    def gross_target_pct(self) -> float:
+        return self.target_net_return_pct + self.total_cost_buffer_pct
 
     @property
     def effective_detail_concurrency(self) -> int:
@@ -140,7 +169,7 @@ class Settings:
         if missing:
             raise RuntimeError(f"Missing required environment variables: {', '.join(missing)}")
         if self.scanner_feed != "sip":
-            raise RuntimeError("V1.2.0 production scanner is SIP REST-only; set SCANNER_FEED=sip")
+            raise RuntimeError("V2.0.0 production scanner is SIP REST-only; set SCANNER_FEED=sip")
         if self.scanner_data_mode != "sip_rest_only":
             raise RuntimeError("SCANNER_DATA_MODE must be sip_rest_only")
         if self.alpaca_plan != "algo_trader_plus":
@@ -149,6 +178,10 @@ class Settings:
             raise RuntimeError("Alpaca RPM limits must be positive")
         if self.rest_symbol_batch_size < 1:
             raise RuntimeError("REST_SYMBOL_BATCH_SIZE must be positive")
+        if self.target_net_return_pct <= 0 or self.total_cost_buffer_pct < 0:
+            raise RuntimeError("Target return must be positive and cost buffer cannot be negative")
+        if not 0 < self.model_min_probability < 1:
+            raise RuntimeError("MODEL_MIN_PROBABILITY must be between 0 and 1")
 
 
 settings = Settings()

@@ -138,29 +138,90 @@ def test_frozen_threshold_is_preserved():
     assert MIDDAY_THRESHOLD_PCT == pytest.approx(13.776879223878035)
 
 from datetime import datetime, timedelta, timezone
-from app.signals import calculate_signal_outcome
+
+from app.signals import EmpiricalContinuationModel, calculate_net_target_outcome, wilson_lower_bound
 
 
-def test_calculates_post_signal_history():
-    start = datetime(2026, 7, 29, 16, 0, tzinfo=timezone.utc)
-    bars = []
-    for i in range(0, 66):
-        price = 10 + i * 0.1
-        bars.append({
-            "t": (start + timedelta(minutes=i)).isoformat(),
-            "o": price,
-            "h": price + 0.05,
-            "l": price - 0.05,
-            "c": price,
-            "v": 100,
-        })
-    result = calculate_signal_outcome(
-        signal_at=start,
-        signal_price=10.0,
-        prior_close=8.0,
-        bars=bars,
+def test_wilson_lower_bound_is_conservative():
+    assert 0 < wilson_lower_bound(0.7, 50) < 0.7
+
+
+def test_net_target_outcome_midday_target_hit():
+    start = datetime(2026, 7, 29, 16, 0, tzinfo=UTC)
+    bars = [
+        {"t": start.isoformat(), "o": 10, "h": 10.1, "l": 9.9, "c": 10, "v": 100},
+        {"t": (start + timedelta(minutes=1)).isoformat(), "o": 10.1, "h": 10.4, "l": 10.0, "c": 10.3, "v": 100},
+    ]
+    result = calculate_net_target_outcome(
+        scan_type="midday", signal_at=start, signal_price=10,
+        market_open_at=start - timedelta(hours=2), target_net_pct=3.0,
+        cost_buffer_pct=0.5, bars=bars,
     )
-    assert result["return_5m_pct"] == pytest.approx(5.0)
-    assert result["return_60m_pct"] == pytest.approx(60.0)
-    assert result["hit_50pct_threshold"] is True
-    assert result["bar_count"] == 66
+    assert result["target_hit"] is True
+    assert result["net_return_pct"] == pytest.approx(3.0)
+    assert result["simulated_exit_reason"] == "net_target_limit_assumed_filled"
+
+
+def test_net_target_outcome_preopen_enters_at_regular_open():
+    alert = datetime(2026, 7, 29, 13, 0, tzinfo=UTC)
+    market_open = datetime(2026, 7, 29, 13, 30, tzinfo=UTC)
+    bars = [
+        {"t": (alert + timedelta(minutes=5)).isoformat(), "o": 8, "h": 9, "l": 7, "c": 8, "v": 100},
+        {"t": market_open.isoformat(), "o": 10, "h": 10.2, "l": 9.8, "c": 10.1, "v": 100},
+        {"t": (market_open + timedelta(minutes=1)).isoformat(), "o": 10.1, "h": 10.4, "l": 10.0, "c": 10.3, "v": 100},
+    ]
+    result = calculate_net_target_outcome(
+        scan_type="preopen", signal_at=alert, signal_price=8,
+        market_open_at=market_open, target_net_pct=3.0,
+        cost_buffer_pct=0.5, bars=bars,
+    )
+    assert result["entry_price"] == 10
+    assert result["entry_source"] == "first_regular_session_bar_open_proxy"
+
+
+def test_model_stays_research_without_history():
+    model = EmpiricalContinuationModel(
+        [], model_version="test", current_trade_date=datetime(2026, 7, 2, tzinfo=UTC),
+        target_net_pct=3.0, cost_buffer_pct=0.5, min_effective_samples=30,
+        min_distinct_dates=10, max_neighbours=75, min_probability=.65,
+        min_lower_bound=.55, min_expected_net_return_pct=1.0,
+        max_probability_loss_5pct=.25, recency_half_life_days=60,
+        exclude_same_symbol=True,
+    )
+    pred = model.predict({"scan_type":"midday", "symbol":"ABC", "signal_value":20,
+                          "price":2, "details":{"coarse_metrics":{"coarse_volume":10000,
+                          "coarse_range_pct":5, "coarse_minute_rv":.1}}})
+    assert pred.decision == "research"
+    assert "no_prior_calibration_examples" in pred.reasons
+
+
+def test_net_target_outcome_stop_precedes_later_target():
+    start = datetime(2026, 7, 29, 16, 0, tzinfo=UTC)
+    bars = [
+        {"t": start.isoformat(), "o": 10, "h": 10.1, "l": 9.4, "c": 9.6, "v": 100},
+        {"t": (start + timedelta(minutes=1)).isoformat(), "o": 9.6, "h": 10.5, "l": 9.5, "c": 10.4, "v": 100},
+    ]
+    result = calculate_net_target_outcome(
+        scan_type="midday", signal_at=start, signal_price=10,
+        market_open_at=start - timedelta(hours=2), target_net_pct=3.0,
+        cost_buffer_pct=0.5, bars=bars, stop_loss_pct=5.0,
+    )
+    assert result["target_hit"] is False
+    assert result["stop_hit"] is True
+    assert result["success_net_target"] is False
+    assert result["net_return_pct"] == pytest.approx(-5.5)
+    assert result["simulated_exit_reason"] == "stop_loss_assumed_filled"
+
+
+def test_net_target_outcome_same_bar_assumes_stop_first():
+    start = datetime(2026, 7, 29, 16, 0, tzinfo=UTC)
+    bars = [
+        {"t": start.isoformat(), "o": 10, "h": 10.5, "l": 9.4, "c": 10.1, "v": 100},
+    ]
+    result = calculate_net_target_outcome(
+        scan_type="midday", signal_at=start, signal_price=10,
+        market_open_at=start - timedelta(hours=2), target_net_pct=3.0,
+        cost_buffer_pct=0.5, bars=bars, stop_loss_pct=5.0,
+    )
+    assert result["stop_hit"] is True
+    assert result["target_hit"] is False
