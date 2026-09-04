@@ -23,7 +23,7 @@ from app.store import SupabaseStore
 BASE_DIR = Path(__file__).resolve().parent
 app = FastAPI(title="Alpaca Net +3% Probability Scanner", version=__version__)
 
-LEGACY_RETIRED = os.getenv("LEGACY_RETIRED", "false").strip().lower() in {"1", "true", "yes", "on"}
+LEGACY_RETIRED = os.getenv("LEGACY_RETIRED", "true").strip().lower() in {"1", "true", "yes", "on"}
 
 if LEGACY_RETIRED:
     @app.middleware("http")
