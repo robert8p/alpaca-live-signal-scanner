@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +22,20 @@ from app.store import SupabaseStore
 
 BASE_DIR = Path(__file__).resolve().parent
 app = FastAPI(title="Alpaca Net +3% Probability Scanner", version=__version__)
+
+LEGACY_RETIRED = os.getenv("LEGACY_RETIRED", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+if LEGACY_RETIRED:
+    @app.middleware("http")
+    async def retired_database_gate(request: Request, call_next):
+        payload = {
+            "status": "retired",
+            "database": "not_initialised",
+            "replacement": "canonical market-data-leading-indicators project",
+        }
+        if request.url.path == "/health":
+            return JSONResponse(payload, status_code=200)
+        return JSONResponse(payload, status_code=410)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 security = HTTPBasic()
