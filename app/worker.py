@@ -1395,6 +1395,9 @@ async def main_async() -> None:
 
 
 def main() -> None:
+    if os.getenv("LEGACY_RETIRED", "false").strip().lower() in {"1", "true", "yes", "on"}:
+        logging.getLogger(__name__).warning("Legacy scanner retired; worker exits without database access")
+        return
     asyncio.run(main_async())
 
 
